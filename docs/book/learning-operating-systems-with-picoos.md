@@ -201,7 +201,7 @@ Keep a Pico plugged in and a terminal open while you read. An operating system i
 - `$ ./build pico` — a command typed on your computer.
 - **RP2040** means the original Pico and Pico W; **RP2350** means the Pico 2 and Pico 2 W.
 
-This edition describes picoOS v0.5.4.
+This edition describes picoOS v0.5.5.
 
 <a id="ch-1"></a>
 ## Chapter 1 — Getting Started
@@ -254,7 +254,7 @@ From the picoOS directory:
 ./build             # builds all 12 variants
 ```
 
-`build` is a script, not a folder. Never delete it. picoOS treats every compiler warning in its own code as an error, so a build either finishes cleanly or stops at the first variant with a problem and prints `BUILD FAILED`. Each board is compiled in its own `builds/<board>_<variant>/` directory, and the finished images are copied to `kits/`. A file name such as `picoos_D-v0.5.4.uf2` means: pico board, Display Pack build (`_D`), version 0.5.4. `_D2` means Display Pack 2; no suffix means no display.
+`build` is a script, not a folder. Never delete it. picoOS treats every compiler warning in its own code as an error, so a build either finishes cleanly or stops at the first variant with a problem and prints `BUILD FAILED`. Each board is compiled in its own `builds/<board>_<variant>/` directory, and the finished images are copied to `kits/`. A file name such as `picoos_D-v0.5.5.uf2` means: pico board, Display Pack build (`_D`), version 0.5.5. `_D2` means Display Pack 2; no suffix means no display.
 
 <a id="s-1-4"></a>
 ### 1.4 Flash
@@ -277,7 +277,7 @@ The script finds the Pico by its USB ID. You should see a banner like this:
 
 ```
 =======================================================
-picoOS  v0.5.4
+picoOS  v0.5.5
 
   Platform : RP2040, dual ARM Cortex-M0+ (133 MHz max)
   Options  : DISPLAY_PACK
@@ -411,7 +411,7 @@ cmake -B builds/picow_nobt -DPICO_BOARD=picow \
 make -j4 -C builds/picow_nobt
 ```
 
-CMake prints a summary of the options it settled on, and the boot banner's `Options` line shows what the image contains. Check it, because the file name records only the board and the display: this image is called `picowos-v0.5.4.uf2`, the same as the standard Pico W build with Bluetooth.
+CMake prints a summary of the options it settled on, and the boot banner's `Options` line shows what the image contains. Check it, because the file name records only the board and the display: this image is called `picowos-v0.5.5.uf2`, the same as the standard Pico W build with Bluetooth.
 
 <a id="s-2-6"></a>
 ### 2.6 Three words you will meet everywhere

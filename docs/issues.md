@@ -286,8 +286,8 @@ left. Allocating the buffers when `scantest` starts would return it.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
-| 41 | A woken thread waited up to 10 ms to preempt a lower one; frequent preemption starved equal-priority threads | 0.5.4 | (pending) |
-| 5 | A thread killed while blocked leaked if its primitive was never signalled | 0.5.2 | (pending) |
+| 41 | A woken thread waited up to 10 ms to preempt a lower one; frequent preemption starved equal-priority threads | 0.5.4 | fd30662 |
+| 5 | A thread killed while blocked leaked if its primitive was never signalled | 0.5.2 | a2c9829 |
 | 7 | Names of 16+ characters stored cut short, duplicated on each create | 0.5.1 | 240f197 |
 | 8 | fs fd of a deleted file freed under the VFS, aliasing the next file | 0.5.1 | 240f197 |
 | 18 | `O_TRUNC` + close without a write: size 0 in RAM only | 0.5.1 | 240f197 |

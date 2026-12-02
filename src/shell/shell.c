@@ -1037,6 +1037,10 @@ static void shell_autorun_init(void)
 /* =========================================================================
  * shell_init
  * ========================================================================= */
+__attribute__((weak)) void picoos_project_init(void)
+{
+}
+
 void shell_init(void)
 {
     for (int i = 0; i < BUILTIN_CMD_COUNT; i++) {
@@ -1046,6 +1050,7 @@ void shell_init(void)
 #ifdef PICOOS_DISPLAY_ENABLE
     shell_btn_init();
 #endif
+    picoos_project_init();
 }
 
 /* =========================================================================

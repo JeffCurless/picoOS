@@ -45,6 +45,17 @@ typedef struct {
 void shell_init(void);
 
 /*
+ * picoos_project_init — a project built on picoOS may define this to register
+ *              its shell commands and start its own threads at boot.  The
+ *              picoOS version is weak and does nothing.  Called once from the
+ *              shell thread, after the built-in commands and AUTORUN=, with
+ *              the filesystem mounted.  The shell has not waited for a USB
+ *              host yet, so this also runs with no computer connected.  It
+ *              must return soon: the shell starts after it.
+ */
+void picoos_project_init(void);
+
+/*
  * shell_run — main interactive shell loop.
  *             Reads lines from stdin (USB CDC), tokenises them, and
  *             dispatches to the matching command handler.

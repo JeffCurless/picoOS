@@ -143,6 +143,21 @@ Priority runs from 0 (highest) to 7 (lowest).  The idle threads run at 7, `wifi-
 
 To start an app automatically at boot, put `AUTORUN=<name>` (a name from this table) in `config.txt` on the Pico's filesystem — see [application.md](application.md#launching-an-app-automatically).
 
+If your project needs more than that at boot, such as its own shell commands or a
+thread that always runs, define `picoos_project_init()` in one of your sources.
+picoOS calls it once from the shell thread, before it waits for a USB host:
+
+```c
+#include "shell/shell.h"
+
+void picoos_project_init(void)
+{
+    (void)shell_register_cmd(&my_cmd);   /* a static shell_cmd_t */
+}
+```
+
+It must return soon, because the shell starts after it.
+
 To add more applications, add their entry functions to the `app_table[]` array and list their source files in `CMakeLists.txt` (see Step 4).
 
 ---
