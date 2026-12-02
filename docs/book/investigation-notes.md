@@ -122,7 +122,7 @@ This constraint is enforced by `_Static_assert` in `task.c` lines 33–36. Any r
 - **Time slice:** `TIME_SLICE_MS = 10` (line 30)
 - **Priority levels:** `NUM_PRIORITIES = 8` (line 31), 0 = highest, 7 = lowest
 - **Ready queue structure:** Array of 8 singly-linked lists using `tcb_t->next` as the intrusive pointer (lines 39–41)
-- **Round-robin within priority:** When the current thread is at the head of its priority queue and peers exist, it is rotated to the tail (sched_next_thread lines 290–303)
+- **Round-robin within priority:** When the current thread has used up its slice (`slice_left`, per thread since v0.5.4) or yielded, it moves to the tail of its priority queue; a preempted thread keeps its place (`sched_next_thread()`)
 - **Sleeping thread wakeup:** Checked in `isr_systick()` every 1 ms by scanning all MAX_THREADS slots (lines 344–356). This is O(n) per tick — an intentional teaching imperfection.
 - **Zombie reaping:** `sched_next_thread()` detects THREAD_ZOMBIE, calls `task_free_thread()`, and continues to select a new thread (lines 260–270).
 

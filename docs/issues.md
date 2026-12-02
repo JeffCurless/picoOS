@@ -11,7 +11,7 @@ entries are both, and say so.
 ## How this list works
 
 - **Numbers are permanent.** An issue keeps its number for life, and a number
-  is never reused. New issues take the next free number (**#41**).
+  is never reused. New issues take the next free number (**#42**).
 - **Severity:** *medium* means a user can hit it and it loses work or
   resources; *low* means narrow, cosmetic, or only reachable in unusual
   setups.
@@ -286,6 +286,7 @@ left. Allocating the buffers when `scantest` starts would return it.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
+| 41 | A woken thread waited up to 10 ms to preempt a lower one; frequent preemption starved equal-priority threads | 0.5.4 | (pending) |
 | 5 | A thread killed while blocked leaked if its primitive was never signalled | 0.5.2 | (pending) |
 | 7 | Names of 16+ characters stored cut short, duplicated on each create | 0.5.1 | 240f197 |
 | 8 | fs fd of a deleted file freed under the VFS, aliasing the next file | 0.5.1 | 240f197 |

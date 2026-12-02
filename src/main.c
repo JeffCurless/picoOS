@@ -55,7 +55,11 @@ static void idle_thread(void *arg)
          * shared USBCTRL_IRQ handler, but on RP2350 that chain may not
          * fire reliably.  Polling here ensures CDC input is processed
          * at least as often as interrupts wake the idle thread (~1 ms). */
+        /* Held: a thread that preempted us while we own the SDK's USB lock
+         * would stall its next printf, and we are pinned to this core. */
+        sched_hold_preempt(true);
         dev_console_poll();
+        sched_hold_preempt(false);
     }
 }
 

@@ -34,6 +34,7 @@
  *   run hwtest fs-longname     self-checking: an over-long file name is refused (#7)
  *   run hwtest fs-fds          self-checking: readers during a write, deleted-file fds (#31, #8)
  *   run hwtest kill-blocked    self-checking: a killed waiter is freed at once (#5)
+ *   run hwtest wake            self-checking: a woken thread preempts lower ones at once (#41)
  *   run hwtest holdmutex       holder: lock a mutex for HOLD_MS, then unlock
  *   run hwtest holdfile        holder: keep hwt_hold.txt open for writing, forever
  *   run hwtest leakfile        holder: write hwt_leak.txt and exit without closing
@@ -436,6 +437,115 @@ static void mode_kill_blocked(void)
 }
 
 /* =========================================================================
+ * wake — a thread that wakes from a sleep or a semaphore runs within a tick
+ * or two if it outranks whatever its core is running, instead of at the end
+ * of that thread's 10 ms slice.  Busy threads of equal priority still share
+ * the cores while it keeps interrupting them.
+ * ========================================================================= */
+#define WK_ROUNDS    200u
+#define WK_LIMIT_US  2500u   /* well above a tick, well below a slice */
+#define WK_HOGS      3u
+
+static ksemaphore_t       wk_sem;
+static volatile bool      wk_quit;
+static volatile bool      wk_done;
+static volatile int       wk_ask;          /* core asked to signal, -1 = none */
+static volatile uint32_t  wk_signal_us;
+static volatile uint32_t  wk_count[WK_HOGS];
+static volatile uint32_t  wk_worst[3];     /* sleep, same core, other core */
+
+/* Pinned to the core in arg: never sleeps, and signals when asked to. */
+static void wk_signaller(void *arg)
+{
+    int core = (int)(intptr_t)arg;
+    while (!wk_quit) {
+        if (wk_ask == core) {
+            wk_ask       = -1;
+            wk_signal_us = time_us_32();
+            ksemaphore_signal(&wk_sem);
+        }
+    }
+}
+
+static void wk_hog(void *arg)
+{
+    while (!wk_quit) {
+        wk_count[(intptr_t)arg]++;
+    }
+}
+
+static void wk_waiter(void *arg)
+{
+    int core = (int)(intptr_t)arg;
+    for (uint32_t i = 0u; i < WK_ROUNDS; i++) {
+        uint32_t t0 = time_us_32();
+        sys_sleep(3);
+        uint32_t late = time_us_32() - t0 - 3000u;
+        if (late > wk_worst[0]) { wk_worst[0] = late; }
+    }
+    for (uint32_t i = 0u; i < WK_ROUNDS; i++) {
+        uint32_t other = i & 1u;
+        wk_ask = other ? 1 - core : core;
+        ksemaphore_wait(&wk_sem);
+        uint32_t late = time_us_32() - wk_signal_us;
+        if (late > wk_worst[1u + other]) { wk_worst[1u + other] = late; }
+    }
+    wk_done = true;
+}
+
+static bool wk_start(const char *name, void (*fn)(void *), int arg,
+                     uint8_t prio, int8_t affinity)
+{
+    pcb_t *proc = task_find_process((uint32_t)sys_getpid());
+    tcb_t *t = task_create_thread(proc, name, fn, (void *)(intptr_t)arg, prio, 1024u);
+    check(t != NULL, name);
+    if (t != NULL) { t->affinity = affinity; }
+    return t != NULL;
+}
+
+static void mode_wake(void)
+{
+    for (int core = 0; core < 2; core++) {
+        ksemaphore_init(&wk_sem, 0);
+        wk_quit = wk_done = false;
+        wk_ask  = -1;
+        wk_worst[0] = wk_worst[1] = wk_worst[2] = 0u;
+        wk_start("hwt-busy0", wk_signaller, 0, 6u, THREAD_AFFINITY_C0);
+        wk_start("hwt-busy1", wk_signaller, 1, 6u, THREAD_AFFINITY_C1);
+        wk_start("hwt-wake", wk_waiter, core, 1u, (int8_t)core);
+        bool done = wait_flag(&wk_done, 20000u);
+        wk_quit = true;
+        sys_sleep(100);
+        shell_print("[hwtest]   core %d, worst delay: sleep %u us, signal from same core %u us,"
+                    " other core %u us\r\n", core, (unsigned)wk_worst[0],
+                    (unsigned)wk_worst[1], (unsigned)wk_worst[2]);
+        check(done, "every wake-up arrived");
+        check(wk_worst[0] < WK_LIMIT_US, "a sleeper preempts a busy lower thread");
+        check(wk_worst[1] < WK_LIMIT_US, "so does a waiter signalled on its own core");
+        check(wk_worst[2] < WK_LIMIT_US, "and one signalled from the other core");
+    }
+
+    wk_quit = false;
+    for (uint32_t i = 0u; i < WK_HOGS; i++) {
+        wk_count[i] = 0u;
+        wk_start("hwt-hog", wk_hog, (int)i, 6u, THREAD_AFFINITY_ANY);
+    }
+    for (uint32_t i = 0u; i < 1000u; i++) {
+        sys_sleep(1);
+    }
+    wk_quit = true;
+    sys_sleep(100);
+    uint32_t lo = wk_count[0], hi = wk_count[0];
+    for (uint32_t i = 1u; i < WK_HOGS; i++) {
+        if (wk_count[i] < lo) { lo = wk_count[i]; }
+        if (wk_count[i] > hi) { hi = wk_count[i]; }
+    }
+    shell_print("[hwtest]   3 equal busy threads on 2 cores counted %u to %u\r\n",
+                (unsigned)lo, (unsigned)hi);
+    check(lo > 0u && hi / 2u < lo, "equal threads still take turns while interrupted");
+}
+
+/* =========================================================================
  * Holder modes — the host acts while these hold a state
  * ========================================================================= */
 static void mode_holdmutex(void)
@@ -495,6 +605,7 @@ static const hwtest_mode_t modes[] = {
     { "fs-longname", mode_fs_longname, true, "over-long file name is refused (#7)" },
     { "fs-fds",     mode_fs_fds,     true,  "readers during a write, deleted-file fds (#31, #8)" },
     { "kill-blocked", mode_kill_blocked, true, "a killed waiter is freed at once (#5)" },
+    { "wake",       mode_wake,       true,  "a woken thread preempts lower ones at once (#41)" },
     { "holdmutex",  mode_holdmutex,  false, "hold a mutex for 3 s" },
     { "holdfile",   mode_holdfile,   false, "keep hwt_hold.txt open for writing" },
     { "leakfile",   mode_leakfile,   false, "exit with hwt_leak.txt still open" },

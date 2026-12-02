@@ -67,6 +67,17 @@ void sched_start(void);
 void sched_yield(void);
 
 /*
+ * sched_hold_preempt — while on, a higher-priority thread that becomes ready
+ *               waits for this thread's slice to end instead of preempting it
+ *               at the next tick.  For short sections that own an SDK lock
+ *               (which spins, not blocks) while pinned to a core: there, a
+ *               preempting thread that wants the same lock spins and the
+ *               owner cannot run on the other core to release it.  It makes
+ *               that unlikely, not impossible.  Not nestable.
+ */
+void sched_hold_preempt(bool hold);
+
+/*
  * sched_block — move thread t to BLOCKED state.  The thread will not be
  *               scheduled until sched_unblock() is called on it.  Returns
  *               false, and makes t a ZOMBIE instead, if a kill is pending

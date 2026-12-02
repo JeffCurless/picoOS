@@ -375,9 +375,9 @@ Never use an `_INJ` image for anything else. The app prints a `TEST BUILD` line 
 runs on one.
 
 **Reader duty cycle.** Readers call `sys_yield()` every 32 snapshots rather than
-sleeping. A thread woken from `sys_sleep()` only runs again at the next 10 ms time-slice
-boundary (`TIME_SLICE_MS`). The first version slept, so its readers were idle more than
-99% of the time and barely overlapped the radio IRQ.
+sleeping. The first version slept, so its readers were idle more than 99% of the time and
+barely overlapped the radio IRQ. (Before v0.5.4 a sleeper also ran again only at the next
+10 ms slice boundary.)
 
 ---
 

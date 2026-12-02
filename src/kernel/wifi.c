@@ -95,12 +95,16 @@ void wifi_lwip_begin(void)
             sched_yield();              /* core 0 picks us up at its next switch */
         }
     }
+    /* Pinned here, so a higher thread on core 0 that wants a driver lock we
+     * hold would spin without ever letting us run. */
+    sched_hold_preempt(true);
     cyw43_arch_lwip_begin();
 }
 
 void wifi_lwip_end(void)
 {
     cyw43_arch_lwip_end();
+    sched_hold_preempt(false);
     tcb_t *self = CURRENT_TCB;
     if (self != NULL) {
         self->affinity = g_lwip_saved_affinity;

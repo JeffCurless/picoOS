@@ -201,7 +201,7 @@ Keep a Pico plugged in and a terminal open while you read. An operating system i
 - `$ ./build pico` — a command typed on your computer.
 - **RP2040** means the original Pico and Pico W; **RP2350** means the Pico 2 and Pico 2 W.
 
-This edition describes picoOS v0.5.3.
+This edition describes picoOS v0.5.4.
 
 <a id="ch-1"></a>
 ## Chapter 1 — Getting Started
@@ -254,7 +254,7 @@ From the picoOS directory:
 ./build             # builds all 12 variants
 ```
 
-`build` is a script, not a folder. Never delete it. picoOS treats every compiler warning in its own code as an error, so a build either finishes cleanly or stops at the first variant with a problem and prints `BUILD FAILED`. Each board is compiled in its own `builds/<board>_<variant>/` directory, and the finished images are copied to `kits/`. A file name such as `picoos_D-v0.5.3.uf2` means: pico board, Display Pack build (`_D`), version 0.5.3. `_D2` means Display Pack 2; no suffix means no display.
+`build` is a script, not a folder. Never delete it. picoOS treats every compiler warning in its own code as an error, so a build either finishes cleanly or stops at the first variant with a problem and prints `BUILD FAILED`. Each board is compiled in its own `builds/<board>_<variant>/` directory, and the finished images are copied to `kits/`. A file name such as `picoos_D-v0.5.4.uf2` means: pico board, Display Pack build (`_D`), version 0.5.4. `_D2` means Display Pack 2; no suffix means no display.
 
 <a id="s-1-4"></a>
 ### 1.4 Flash
@@ -277,7 +277,7 @@ The script finds the Pico by its USB ID. You should see a banner like this:
 
 ```
 =======================================================
-picoOS  v0.5.3
+picoOS  v0.5.4
 
   Platform : RP2040, dual ARM Cortex-M0+ (133 MHz max)
   Options  : DISPLAY_PACK
@@ -411,7 +411,7 @@ cmake -B builds/picow_nobt -DPICO_BOARD=picow \
 make -j4 -C builds/picow_nobt
 ```
 
-CMake prints a summary of the options it settled on, and the boot banner's `Options` line shows what the image contains. Check it, because the file name records only the board and the display: this image is called `picowos-v0.5.3.uf2`, the same as the standard Pico W build with Bluetooth.
+CMake prints a summary of the options it settled on, and the boot banner's `Options` line shows what the image contains. Check it, because the file name records only the board and the display: this image is called `picowos-v0.5.4.uf2`, the same as the standard Pico W build with Bluetooth.
 
 <a id="s-2-6"></a>
 ### 2.6 Three words you will meet everywhere
@@ -653,7 +653,7 @@ There are two ways to take the CPU away from a thread.
 - **Cooperative:** the thread gives it up voluntarily, by calling `sys_yield()`, `sys_sleep()` or a blocking call. Simple, but one thread stuck in a `while (1)` freezes the whole system.
 - **Preemptive:** a timer interrupt takes the CPU away whether the thread likes it or not.
 
-picoOS does both. Threads can yield, and a 1 ms **SysTick** interrupt on each core also counts down a time slice. When the slice reaches zero, the thread is switched out.
+picoOS does both. Threads can yield, and a 1 ms **SysTick** interrupt on each core also counts down a time slice. When the slice reaches zero, the thread is switched out. The same interrupt checks whether a more urgent thread has become ready, and if so switches to it without waiting for the slice to end.
 
 <a id="s-5-2"></a>
 ### 5.2 Priorities and ready queues
@@ -674,12 +674,13 @@ Apps choose their own priority, and their stack size, in `app_table[]` (Chapter 
 `sched_next_thread()` is called on every switch. In plain words:
 
 1. Check the outgoing thread's stack canary (Chapter 4).
-2. If the outgoing thread was RUNNING, mark it READY again.
+2. If the outgoing thread was RUNNING, mark it READY again. If it has used up its slice, or yielded, move it to the tail of its queue. This is the **round-robin** step: equals take turns.
 3. If it was a ZOMBIE, free it.
 4. For priority 0, then 1, then 2 … up to 7:
-   1. If the outgoing thread is at the head of this queue, move it to the tail. This is the **round-robin** step: equals take turns.
-   2. Walk the queue and take the first READY thread whose affinity allows this core and that is not still running on the other core. Chapter 8 explains why a READY thread can still be running.
-5. Mark the chosen thread RUNNING and give it a fresh 10 ms slice.
+   - Walk the queue and take the first READY thread whose affinity allows this core and that is not still running on the other core. Chapter 8 explains why a READY thread can still be running.
+5. Mark the chosen thread RUNNING, with a fresh 10 ms slice if it has none left.
+
+The slice belongs to the thread (`slice_left` in its TCB), not to the core. A thread that a more urgent one interrupts keeps its place and the rest of its slice. Versions before 0.5.4 gave it a fresh slice each time, so a thread interrupted often enough never finished one, and its equals never ran.
 
 Because idle threads are always READY at priority 7, step 4 always finds something.
 
@@ -703,7 +704,7 @@ void sched_yield(void) {
 }
 ```
 
-PendSV is given the lowest interrupt priority. It waits until every other interrupt has finished, so a context switch never happens in the middle of a USB or timer handler. SysTick requests PendSV when a slice ends. A thread that sleeps or blocks requests it by calling `sched_yield()`.
+PendSV is given the lowest interrupt priority. It waits until every other interrupt has finished, so a context switch never happens in the middle of a USB or timer handler. SysTick requests PendSV when a slice ends or a more urgent thread is ready. A thread that sleeps or blocks requests it by calling `sched_yield()`.
 
 When PendSV fires, the hardware has already pushed eight registers (r0–r3, r12, lr, pc, xPSR) onto the thread's stack. The handler does the rest:
 
@@ -724,7 +725,7 @@ The M33 has a floating-point unit. A thread that has used it gets a 26-word hard
 
 `sys_sleep(ms)` records a wake time in the TCB, marks the thread SLEEPING, removes it from its ready queue and yields. Every millisecond core 0's SysTick handler walks all 32 TCB slots (`MAX_THREADS`) looking for sleepers whose time has come, marks them READY and puts them back in a queue.
 
-One subtlety: a woken thread does not run immediately. It waits for the next switch, which may be up to 10 ms away unless it outranks the running thread. A sleep of 1 ms can therefore last longer than 1 ms. All general-purpose operating systems share this: a sleep means "at least this long".
+One subtlety: a woken thread does not always run immediately. If it outranks the running thread, it takes over at the next tick, about 1 ms away at most. If not, it waits its turn, which may be 10 ms or more. A sleep of 1 ms can therefore last longer than 1 ms. All general-purpose operating systems share this: a sleep means "at least this long".
 
 <a id="s-5-7"></a>
 ### 5.7 Watching the scheduler
@@ -974,7 +975,7 @@ Both cores call `kmalloc()`. If both walked and split the same free block at the
 - `pico> mem`, then `run producer`, `run consumer`, `run sensor`, and `mem` again. How much did each thread cost?
 - Kill one in the middle (`kill <tid>`), start a different one, and look at "Largest free".
 - Run the host tests with `./build tests`. Read `tests/mem/` to see a fragmentation test that needs no hardware.
-- Run `python3 tools/mem_report.py builds/pico_D/src/picoos_D-v0.5.3.elf.map` and find the heap array.
+- Run `python3 tools/mem_report.py builds/pico_D/src/picoos_D-v0.5.4.elf.map` and find the heap array.
 
 <a id="s-7-10"></a>
 ### 7.10 Think about it

@@ -85,9 +85,6 @@ void __attribute__((noreturn)) lock_deadlock_panic(
 }
 #endif
 
-/* Per-core time-slice countdown (index = core_num). */
-static uint32_t current_slice_remaining[2];
-
 /* Spinlock protecting ready_queues[] across both cores.
  * Acquired by sched_add/remove_thread, sched_block/unblock/sleep, and
  * sched_next_thread.  Lock order: sched_lock → heap_lock (in task_free_thread).
@@ -418,6 +415,14 @@ void sched_sleep(uint32_t ms)
  * ------------------------------------------------------------------------- */
 void sched_yield(void)
 {
+    /* Giving up the CPU gives up the rest of the slice, so equals go first.
+     * IRQs off: CURRENT_TCB must not change between the read and the write. */
+    uint32_t save = save_and_disable_interrupts();
+    if (CURRENT_TCB != NULL) {
+        CURRENT_TCB->slice_left = 0u;
+    }
+    restore_interrupts(save);
+
     /* Set the PENDSVSET bit in the Interrupt Control and State Register. */
     SCB->ICSR |= SCB_ICSR_PENDSVSET_Msk;
     __dsb();
@@ -459,15 +464,63 @@ static void __attribute__((noreturn)) stack_overflow_panic(const tcb_t *t)
     for (;;) { __wfi(); }
 }
 
+/* can_run_here — may this core switch to t?  Caller holds sched_lock.  The
+ * caller in sched_next_thread() explains the current_tcb[] test. */
+static bool can_run_here(const tcb_t *t, uint32_t core)
+{
+    return t->state == THREAD_READY &&
+           t != current_tcb[core ^ 1u] &&
+           (t->affinity == THREAD_AFFINITY_ANY || t->affinity == (int8_t)core);
+}
+
+/* outranked — is a thread ready that this core should be running instead of
+ * cur?  Caller holds sched_lock. */
+static bool outranked(const tcb_t *cur, uint32_t core)
+{
+    for (uint8_t prio = 0; prio < cur->priority && prio < NUM_PRIORITIES; prio++) {
+        for (const tcb_t *t = ready_queues[prio]; t != NULL; t = t->next) {
+            if (can_run_here(t, core)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* preempt_if_outranked — called by each core's SysTick, so a thread that woke,
+ * was unblocked or was created in the last tick runs now rather than when
+ * the running thread's slice ends.  Caller holds sched_lock. */
+static void preempt_if_outranked(const tcb_t *cur, uint32_t core)
+{
+    if (cur != NULL && !cur->hold_preempt && outranked(cur, core)) {
+        SCB->ICSR |= SCB_ICSR_PENDSVSET_Msk;
+    }
+}
+
+/* -------------------------------------------------------------------------
+ * sched_hold_preempt — see sched.h
+ * ------------------------------------------------------------------------- */
+void sched_hold_preempt(bool hold)
+{
+    uint32_t save = save_and_disable_interrupts();
+    if (CURRENT_TCB != NULL) {
+        CURRENT_TCB->hold_preempt = hold;
+    }
+    restore_interrupts(save);
+}
+
 /* -------------------------------------------------------------------------
  * sched_next_thread
  *
  * Called from the PendSV handler (in sched_asm.S) with interrupts disabled.
  *
  * Algorithm: priority round-robin.
- *   1. Scan priority queues 0..7 for the first non-empty one.
- *   2. Within that queue, advance past the current thread (if it is at the
- *      head) to give other threads at the same priority a turn.
+ *   1. If the outgoing thread can still run but has used up its slice (or
+ *      yielded), move it to the tail of its queue: its equals get a turn.
+ *      If a higher thread preempted it, it keeps its place and the rest of
+ *      its slice.  Otherwise frequent preemption would restart its slice
+ *      for ever and starve its equals.
+ *   2. Scan priority queues 0..7 for the first thread this core may run.
  *   3. Move the selected thread to RUNNING; leave the old thread in whatever
  *      state it was already placed in (the caller sets it before yielding).
  *
@@ -527,19 +580,21 @@ tcb_t *sched_next_thread(void)
         out_name[TRACE_NAME_LEN - 1u] = '\0';
     }
 
-    /* Mark outgoing thread READY so the rotation below can move it to tail. */
+    /* Outgoing thread that can still run: round-robin (step 1 above). */
     if (cur != NULL && cur->state == THREAD_RUNNING) {
         cur->state = THREAD_READY;
+        if (cur->slice_left == 0u) {
+            sched_remove_thread_raw(cur);
+            sched_add_thread_raw(cur);
+        }
     }
 
     /* Reap zombie: the thread set itself ZOMBIE and yielded, or was killed
      * above; assembly has already saved its context, so freeing the stack
      * here is safe. */
-    bool zombie_reaped = false;
     if (cur != NULL && cur->state == THREAD_ZOMBIE) {
         sched_remove_thread_raw(cur);
         task_free_thread(cur);   /* frees stack + TCB slot; may acquire heap_lock */
-        zombie_reaped = true;
         cur = NULL;   /* TCB is zeroed — do not dereference */
     }
 
@@ -548,29 +603,6 @@ tcb_t *sched_next_thread(void)
     tcb_t *selected = NULL;
 
     for (uint8_t prio = 0; prio < NUM_PRIORITIES && selected == NULL; prio++) {
-        if (ready_queues[prio] == NULL) {
-            continue;
-        }
-
-        /* Round-robin: if the outgoing thread is at the head of this queue
-         * and is still READY, rotate it to the tail to give peers a turn. */
-        if (!zombie_reaped &&
-            ready_queues[prio] == cur &&
-            cur != NULL &&
-            cur->state == THREAD_READY)
-        {
-            tcb_t *head = ready_queues[prio];
-            if (head->next != NULL) {
-                ready_queues[prio] = head->next;
-                tcb_t *tail = ready_queues[prio];
-                while (tail->next != NULL) {
-                    tail = tail->next;
-                }
-                tail->next = head;
-                head->next = NULL;
-            }
-        }
-
         /* Pick the first READY thread whose affinity matches this core.
          *
          * Skip a thread that is still current on the other core.  It can be
@@ -581,10 +613,7 @@ tcb_t *sched_next_thread(void)
          * this check is exact; that core picks something else at its next
          * switch, and then the thread is free to run anywhere. */
         for (tcb_t *t = ready_queues[prio]; t != NULL; t = t->next) {
-            if (t->state == THREAD_READY &&
-                t != current_tcb[core ^ 1u] &&
-                (t->affinity == THREAD_AFFINITY_ANY ||
-                 t->affinity == (int8_t)core)) {
+            if (can_run_here(t, core)) {
                 selected = t;
                 break;
             }
@@ -600,7 +629,9 @@ tcb_t *sched_next_thread(void)
     }
 
     selected->state = THREAD_RUNNING;
-    current_slice_remaining[core] = TIME_SLICE_MS;
+    if (selected->slice_left == 0u) {
+        selected->slice_left = TIME_SLICE_MS;
+    }
 
     /* sched_asm.S stores this again after we return; setting it here, under
      * the lock, is what lets sched_kill() trust current_tcb[]. */
@@ -626,25 +657,28 @@ tcb_t *sched_next_thread(void)
 void isr_systick(void)
 {
     uint32_t core = get_core_num();
+    /* PendSV cannot interrupt SysTick, so cur stays current throughout. */
+    tcb_t   *cur  = current_tcb[core];
 
-    /* Accumulate CPU time for the currently running thread on this core. */
-    if (current_tcb[core] != NULL) {
-        current_tcb[core]->cpu_time_us += 1000u;   /* 1 ms = 1000 us */
-    }
+    if (cur != NULL) {
+        cur->cpu_time_us += 1000u;   /* 1 ms = 1000 us */
 
-    /* Time-slice preemption (per-core counter). */
-    if (current_slice_remaining[core] > 0u) {
-        current_slice_remaining[core]--;
-    }
-    if (current_slice_remaining[core] == 0u) {
-        current_slice_remaining[core] = TIME_SLICE_MS;
-        SCB->ICSR |= SCB_ICSR_PENDSVSET_Msk;
+        /* End of its time slice: give its equals a turn. */
+        if (cur->slice_left > 0u) {
+            cur->slice_left--;
+        }
+        if (cur->slice_left == 0u) {
+            SCB->ICSR |= SCB_ICSR_PENDSVSET_Msk;
+        }
     }
 
     /* Core 0 only: global tick counter, sleep wakeups, deadlock scanner.
      * Running these once per tick (not once per core per tick) avoids
      * double-waking sleepers and double-incrementing tick_count. */
     if (core != 0u) {
+        uint32_t s = spinlock_irq_acquire(&sched_lock);
+        preempt_if_outranked(cur, core);
+        spinlock_irq_release(&sched_lock, s);
         return;
     }
 
@@ -668,6 +702,7 @@ void isr_systick(void)
             }
         }
     }
+    preempt_if_outranked(cur, core);
     spinlock_irq_release(&sched_lock, save);
 
 #ifdef PICOOS_LOCK_DEBUG
@@ -751,9 +786,7 @@ void sched_init(void)
      * are created.  We do NOT reset the queues here — by the time sched_init
      * is called all initial threads have already been added.
      *
-     * We DO reset the time-slice counter in case sched_init is called more
-     * than once (e.g. during testing). */
-    current_slice_remaining[0] = TIME_SLICE_MS;
+     * Time slices need no setup: a thread gets one when it is selected. */
 
     /* Set PendSV to the lowest possible priority so that context switches
      * never preempt real device ISRs. */
@@ -870,7 +903,6 @@ void sched_init_core1(void)
 {
     NVIC_SetPriority(PendSV_IRQn,  0xFFu);
     NVIC_SetPriority(SysTick_IRQn, 0x40u);
-    current_slice_remaining[1] = TIME_SLICE_MS;
 }
 
 /* -------------------------------------------------------------------------

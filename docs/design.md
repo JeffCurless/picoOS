@@ -75,7 +75,7 @@ That makes it teachable.
 ## 4. Dual-core SMP scheduling
 
 Both cores run the **same preemptive priority round-robin scheduler** concurrently.
-Each core has its own SysTick, PendSV, time-slice counter, and `current_tcb` slot
+Each core has its own SysTick, PendSV, and `current_tcb` slot
 (`current_tcb[0]` for Core 0, `current_tcb[1]` for Core 1).  Both cores pull
 threads from the same shared ready queues.
 
@@ -141,9 +141,14 @@ Per-thread control block (TCB):
 Behavior:
 
 * SysTick fires every 1 ms on each core independently
-* fixed 10 ms time slices (`TIME_SLICE_MS`); each core maintains its own slice counter.
-  A thread woken from `sys_sleep()` becomes READY at once but, unless it outranks the
-  running thread, only runs at the next slice boundary
+* fixed 10 ms time slices (`TIME_SLICE_MS`), counted per thread (`slice_left` in the TCB).
+  A thread that uses up its slice or yields goes to the back of its priority's queue. One
+  that a higher thread preempts keeps its place and the rest of its slice
+* a thread that becomes READY (woken, unblocked or created) preempts a lower-priority one
+  at that core's next tick, so within about 1 ms. If it does not outrank the running
+  thread, it waits for that thread's slice to end
+* `sched_hold_preempt()` puts that early preemption off until the slice ends. It is for
+  short sections that own a spinning SDK lock while pinned to a core (USB, WiFi driver)
 * priority-based linked-list ready queues (one per priority level, shared across cores)
 * sleep implemented with absolute wake timestamps; Core 0 SysTick scans sleeping threads
 * blocking on mutexes/semaphores/event flags/queues

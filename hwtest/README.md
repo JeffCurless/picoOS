@@ -48,6 +48,7 @@ The tests create files named `hwt_*.txt` and delete them afterwards. A
 | `test_00_smoke.py` | Version matches the kit, commands present, core threads running |
 | `test_10_fs.py` | `fs write`/`append`/`cat`/`rm`, multi-line write, a file surviving `reboot`, over-long names refused (#7), truncation surviving a reboot (#18), a full-length line keeping its newline (#39), other fds during a write and after a delete (#31, #8) |
 | `test_20_kill.py` | A kill does not leak a held mutex or open files (#26), or a thread blocked on a primitive that is never signalled (#5) |
+| `test_25_wake.py` | A woken thread preempts a lower-priority one within a tick or two, and equal threads still take turns (#41) |
 | `test_30_stacks.py` | Runs every app that can run unattended, then reports each thread's peak stack use and a suggested `stack_size` |
 | `../src/apps/hwtest.c` | Device side: `run hwtest <mode>` |
 
@@ -103,6 +104,7 @@ apps) handles those in two ways:
 | `kill-mutex` | self-checking | a kill waits for `kmutex_unlock`; the mutex is free afterwards |
 | `kill-file` | self-checking | a killed process's open file is committed and the write buffer freed |
 | `kill-blocked` | self-checking | a thread killed while blocked on a semaphore, event flags, a queue (either side) or a mutex is freed at once; then `MAX_THREADS` + 8 kills in a row leak nothing (#5) |
+| `wake` | self-checking | times wake-ups from a sleep and from a semaphore against busy lower-priority threads on each core (limit 2.5 ms), then checks that three equal busy threads share two cores fairly while being interrupted (#41) |
 | `fs-longname` | self-checking | `vfs_open` refuses a 16-char name and makes no entry under its 15-char prefix (#7) |
 | `fs-fds` | self-checking | another fd reads the committed file during a pending write; an fd left open on a deleted file fails instead of reading the next file (#31, #8) |
 | `holdmutex` | holder | holds a mutex for 3 s, then releases it |

@@ -246,9 +246,8 @@ static void st_reader(void *arg)
         prev_n   = n;
         prev_gen = g1;
         flip     = !flip;
-        /* Yield, don't sleep: a sleeping thread only runs again at the next
-         * 10 ms time-slice boundary, which left the readers idle >99% of
-         * the time and blind to the race. */
+        /* Yield, don't sleep: even a 1 ms sleep leaves the readers idle most
+         * of the time and blind to the race. */
         if ((r->snaps % ST_SNAPS_PER_YIELD) == 0u) sys_yield();
     }
     ksemaphore_signal(&s_done);

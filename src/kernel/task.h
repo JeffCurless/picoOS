@@ -141,6 +141,11 @@ typedef struct tcb {
                                      * kill waits for 0: freeing a holder
                                      * would leave the mutex locked forever
                                      * and the data it guards half-updated.  */
+    uint16_t        slice_left;     /* Ticks left of its time slice.  It is
+                                     * the thread's own, so a thread that a
+                                     * higher one preempts resumes with the
+                                     * rest of its turn (sched.c only).      */
+    bool            hold_preempt;   /* Set by sched_hold_preempt()           */
     uint64_t        wake_time_us;   /* Absolute wake time (us) when sleeping */
     uint64_t        cpu_time_us;    /* Accumulated CPU time in microseconds  */
     char            name[16];       /* Human-readable name (NUL-terminated)  */
