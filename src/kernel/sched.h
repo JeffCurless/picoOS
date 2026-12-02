@@ -38,9 +38,8 @@ extern volatile uint32_t tick_count;
 void sched_init(void);
 
 /*
- * sched_init_core1  — configure Core 1's own interrupt priorities and
- *                     time-slice counter.  Call from Core 1 before
- *                     sched_start_core1().
+ * sched_init_core1  — configure Core 1's own interrupt priorities.  Call
+ *                     from Core 1 before sched_start_core1().
  */
 void sched_init_core1(void);
 
@@ -69,11 +68,12 @@ void sched_yield(void);
 /*
  * sched_hold_preempt — while on, a higher-priority thread that becomes ready
  *               waits for this thread's slice to end instead of preempting it
- *               at the next tick.  For short sections that own an SDK lock
- *               (which spins, not blocks) while pinned to a core: there, a
- *               preempting thread that wants the same lock spins and the
- *               owner cannot run on the other core to release it.  It makes
- *               that unlikely, not impossible.  Not nestable.
+ *               at the next tick.  For short sections that must not be left
+ *               half done while pinned to a core: ones that own an SDK lock,
+ *               which picoOS cannot block on, or that have halted the other
+ *               core (fs_flash_safe).  The slice can still end inside the
+ *               section; call sched_yield() after turning the hold on to
+ *               start it with a full slice.  Not nestable.
  */
 void sched_hold_preempt(bool hold);
 

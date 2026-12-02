@@ -148,15 +148,30 @@ thread that always runs, define `picoos_project_init()` in one of your sources.
 picoOS calls it once from the shell thread, before it waits for a USB host:
 
 ```c
+#include "kernel/task.h"
 #include "shell/shell.h"
 
 void picoos_project_init(void)
 {
     (void)shell_register_cmd(&my_cmd);   /* a static shell_cmd_t */
+
+    /* A thread that always runs, in a process of its own. */
+    pcb_t *proc = task_create_process("control", task_alloc_pid(PID_RANGE_AUTORUN));
+    if (proc != NULL &&
+        task_create_thread(proc, "control", control_entry, NULL,
+                           4u, DEFAULT_STACK_SIZE) == NULL) {
+        task_free_process(proc);
+    }
 }
 ```
 
-It must return soon, because the shell starts after it.
+- **Return soon.** The shell starts after it.
+- **Give your threads their own process**, as above. Threads added to the shell's or the
+  kernel's process are in the protected PID range (1–9), so `kill` and `killproc` refuse them.
+- **Keep the stack use small.** It runs on the shell thread's 2 KB stack. Do heavy work in a
+  thread of your own.
+- **An `AUTORUN=` app starts first**, and may already be running on either core. If it needs
+  something your project sets up, start that app from here instead of with `AUTORUN=`.
 
 To add more applications, add their entry functions to the `app_table[]` array and list their source files in `CMakeLists.txt` (see Step 4).
 

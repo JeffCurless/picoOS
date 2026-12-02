@@ -87,8 +87,9 @@ static int console_ioctl(uint32_t cmd, void *arg)
 /* dev_console_poll — see dev.h.  stdio_flush() is the SDK's public way to
  * run tud_task() under stdio_usb_mutex.  The event check comes first so a
  * low-priority caller (the idle thread) takes the mutex only when there is
- * USB work: a thread preempted while holding it makes any printf on that
- * core wait for it (up to PICO_STDIO_DEADLOCK_TIMEOUT_MS). */
+ * USB work.  The mutex's owner is a core, not a thread.  While a preempted
+ * thread holds it, output from that core is dropped at once, and output from
+ * the other core waits up to PICO_STDIO_DEADLOCK_TIMEOUT_MS (#44). */
 void dev_console_poll(void)
 {
     if (tud_task_event_ready()) {

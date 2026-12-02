@@ -201,7 +201,7 @@ Keep a Pico plugged in and a terminal open while you read. An operating system i
 - `$ ./build pico` — a command typed on your computer.
 - **RP2040** means the original Pico and Pico W; **RP2350** means the Pico 2 and Pico 2 W.
 
-This edition describes picoOS v0.6.0.
+This edition describes picoOS v0.6.1.
 
 <a id="ch-1"></a>
 ## Chapter 1 — Getting Started
@@ -254,7 +254,7 @@ From the picoOS directory:
 ./build             # builds all 12 variants
 ```
 
-`build` is a script, not a folder. Never delete it. picoOS treats every compiler warning in its own code as an error, so a build either finishes cleanly or stops at the first variant with a problem and prints `BUILD FAILED`. Each board is compiled in its own `builds/<board>_<variant>/` directory, and the finished images are copied to `kits/`. A file name such as `picoos_D-v0.6.0.uf2` means: pico board, Display Pack build (`_D`), version 0.6.0. `_D2` means Display Pack 2; no suffix means no display.
+`build` is a script, not a folder. Never delete it. picoOS treats every compiler warning in its own code as an error, so a build either finishes cleanly or stops at the first variant with a problem and prints `BUILD FAILED`. Each board is compiled in its own `builds/<board>_<variant>/` directory, and the finished images are copied to `kits/`. A file name such as `picoos_D-v0.6.1.uf2` means: pico board, Display Pack build (`_D`), version 0.6.0. `_D2` means Display Pack 2; no suffix means no display.
 
 <a id="s-1-4"></a>
 ### 1.4 Flash
@@ -277,7 +277,7 @@ The script finds the Pico by its USB ID. You should see a banner like this:
 
 ```
 =======================================================
-picoOS  v0.6.0
+picoOS  v0.6.1
 
   Platform : RP2040, dual ARM Cortex-M0+ (133 MHz max)
   Options  : DISPLAY_PACK
@@ -411,7 +411,7 @@ cmake -B builds/picow_nobt -DPICO_BOARD=picow \
 make -j4 -C builds/picow_nobt
 ```
 
-CMake prints a summary of the options it settled on, and the boot banner's `Options` line shows what the image contains. Check it, because the file name records only the board and the display: this image is called `picowos-v0.6.0.uf2`, the same as the standard Pico W build with Bluetooth.
+CMake prints a summary of the options it settled on, and the boot banner's `Options` line shows what the image contains. Check it, because the file name records only the board and the display: this image is called `picowos-v0.6.1.uf2`, the same as the standard Pico W build with Bluetooth.
 
 <a id="s-2-6"></a>
 ### 2.6 Three words you will meet everywhere
@@ -1468,6 +1468,8 @@ picoOS uses the SDK's `flash_safe_execute()`, which:
 
 The pause only works one way: core 0 can pause core 1, not the reverse. A thread on core 1 that closes a file would fail. So `fs_flash_safe()` first sets the calling thread's affinity to core 0 and yields until core 0 picks it up. After the flash operation it restores the old affinity. This is a neat example of the scheduler being used as a tool by another part of the kernel.
 
+Step 4 hides a trap. The SDK restores interrupts on core 0 *before* it releases core 1. The timer tick that came due during the erase fires in that gap and wakes every thread whose sleep has ended. If one of them outranked the writer, it would run at once, with core 1 still halted until the writer got its turn back. So `fs_flash_safe()` also calls `sched_hold_preempt()`, which makes more urgent threads wait for the writer's slice to end, and yields first so that the slice is a fresh one.
+
 For the tens of milliseconds an erase takes, the entire Pico — both cores, USB, timers — stands still. You can feel it: the shell stutters while a file is saved.
 
 <a id="s-12-6"></a>
@@ -1964,7 +1966,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 - idle threads — [3.2](#s-3-2), [5.4](#s-5-4), [6.1](#s-6-1), [6.2](#s-6-2)
 - inter-processor interrupt — [6.6](#s-6-6), [16.2](#s-16-2)
-- interrupts, disabling — [5.5](#s-5-5), [6.4](#s-6-4), [8.2](#s-8-2), [8.4](#s-8-4), [11.3](#s-11-3), [12.5](#s-12-5)
+- interrupts, disabling — [5.5](#s-5-5), [6.1](#s-6-1), [6.4](#s-6-4), [8.2](#s-8-2), [8.4](#s-8-4), [11.3](#s-11-3), [12.5](#s-12-5)
 - ioctl — [11](#ch-11), [11.1](#s-11-1), [11.2](#s-11-2)
 
 **J**
@@ -2007,7 +2009,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - picoOS API — [10.4](#s-10-4), [14.1](#s-14-1), [14.6](#s-14-6), [A.3](#s-a-3)
 - PID ranges — [4.2](#s-4-2), [13.4](#s-13-4)
 - power loss — [12.7](#s-12-7), [12.9](#s-12-9)
-- preemption — [5](#ch-5), [5.1](#s-5-1), [5.7](#s-5-7), [8.4](#s-8-4), [8.9](#s-8-9)
+- preemption — [5](#ch-5), [5.1](#s-5-1), [5.7](#s-5-7), [8.4](#s-8-4), [8.9](#s-8-9), [12.5](#s-12-5)
 - `prim_pool` (stripe pool) — [8.8](#s-8-8), [8.9](#s-8-9)
 - priorities — [5](#ch-5), [5.2](#s-5-2), [5.3](#s-5-3), [8.10](#s-8-10), [14.3](#s-14-3)
 - priority inheritance — [8.10](#s-8-10), [8.13](#s-8-13), [16.2](#s-16-2)

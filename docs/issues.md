@@ -11,7 +11,7 @@ entries are both, and say so.
 ## How this list works
 
 - **Numbers are permanent.** An issue keeps its number for life, and a number
-  is never reused. New issues take the next free number (**#43**).
+  is never reused. New issues take the next free number (**#45**).
 - **Severity:** *medium* means a user can hit it and it loses work or
   resources; *low* means narrow, cosmetic, or only reachable in unusual
   setups.
@@ -27,6 +27,7 @@ entries are both, and say so.
 | 9 | Medium | bluetooth | One-shot `bt scan` drops Classic name requests |
 | 10 | Medium | apps | Re-running `producer` strands a waiting `consumer` |
 | 13 | Medium | sync | L2 ignored waiter-pool failure, L3 same-stripe nesting deadlock, L4 `spinlock_init` panic |
+| 44 | Medium | console | Output is lost when a thread is preempted while printing |
 | 27 | Low–medium | kernel | A kill can hit an unrelated thread that reused a freed slot |
 | 16 | Low | devices | `/dev/gpio` ioctls do not check the pin or the argument |
 | 19 | Low | apps | Two `pi` runs at once share the same static state |
@@ -91,6 +92,29 @@ first use by either side), never while someone may be waiting on it.
 
 **Fix ideas:** see the locking review. Moving each waiter's mask into `tcb_t`
 removes the pool and fixes L2 (also part of #38).
+
+### #44 — Output is lost when a thread is preempted while printing
+
+**Where:** every thread-level `printf`: `shell_print()` / `shell_println()` in
+`src/shell/shell.c`, `console_write()` and `dev_console_poll()` in
+`src/kernel/dev.c`. Found by reading the code; not yet reproduced on a board.
+
+The SDK guards USB output with `stdio_usb_mutex`, whose owner is a **core**,
+not a thread. Suppose a thread is preempted while it holds the mutex:
+
+- A thread that prints on the same core looks like the owner taking the lock
+  twice. The SDK calls that a deadlock and drops the text at once.
+- A thread that prints on the other core waits up to 1 s
+  (`PICO_STDIO_DEADLOCK_TIMEOUT_MS`), then drops it.
+
+Since v0.5.4 a higher-priority thread preempts at the next tick, not at the end
+of the slice, so this is more likely than before. The idle thread's USB poll is
+protected by `sched_hold_preempt()`; other threads are not.
+
+**Fix idea:** one picoOS mutex around all thread-level console I/O, as
+`g_lwip_lock` does for lwIP. Panics, interrupt handlers and code that runs before
+the scheduler starts must bypass it. Decide what a thread does when the holder is
+stuck on a slow USB host: today it gives up after 1 s.
 
 ### #27 — A kill can hit an unrelated thread that reused a freed slot (low–medium)
 
@@ -273,8 +297,9 @@ left. Allocating the buffers when `scantest` starts would return it.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
-| 42 | `CURRENT_TCB` gave the other core's thread if the caller was moved while reading it. `wifi_lwip_begin()` could then pin the wrong thread and hold the WiFi lock for ever | 0.6.0 | |
-| 15 | WiFi scans stored bogus RSSI readings (0 or more, or about -95 for a strong network); now the strongest reading of a scan is kept | 0.6.0 | |
+| 43 | A thread that woke during a flash erase could preempt the writer before the SDK released core 1, which stayed halted meanwhile | 0.6.1 | |
+| 42 | `CURRENT_TCB` gave the other core's thread if the caller was moved while reading it. `wifi_lwip_begin()` could then pin the wrong thread and hold the WiFi lock for ever | 0.6.0 | 71efe8a |
+| 15 | WiFi scans stored bogus RSSI readings (0 or more, or about -95 for a strong network); now the strongest reading of a scan is kept | 0.6.0 | 71efe8a |
 | 41 | A woken thread waited up to 10 ms to preempt a lower one; frequent preemption starved equal-priority threads | 0.5.4 | fd30662 |
 | 5 | A thread killed while blocked leaked if its primitive was never signalled | 0.5.2 | a2c9829 |
 | 7 | Names of 16+ characters stored cut short, duplicated on each create | 0.5.1 | 240f197 |

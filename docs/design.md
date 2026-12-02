@@ -148,7 +148,8 @@ Behavior:
   at that core's next tick, so within about 1 ms. If it does not outrank the running
   thread, it waits for that thread's slice to end
 * `sched_hold_preempt()` puts that early preemption off until the slice ends. It is for
-  short sections that own a spinning SDK lock while pinned to a core (USB, WiFi driver)
+  short sections that own an SDK lock while pinned to a core (USB, WiFi driver), and for
+  flash writes, which halt Core 1
 * priority-based linked-list ready queues (one per priority level, shared across cores)
 * sleep implemented with absolute wake timestamps; Core 0 SysTick scans sleeping threads
 * blocking on mutexes/semaphores/event flags/queues

@@ -36,6 +36,7 @@
  *   run hwtest kill-blocked    self-checking: a killed waiter is freed at once (#5)
  *   run hwtest wake            self-checking: a woken thread preempts lower ones at once (#41)
  *   run hwtest current         self-checking: CURRENT_TCB while changing core (#42)
+ *   run hwtest flash-wake      self-checking: core 1 runs again before a woken thread (#43)
  *   run hwtest holdmutex       holder: lock a mutex for HOLD_MS, then unlock
  *   run hwtest holdfile        holder: keep hwt_hold.txt open for writing, forever
  *   run hwtest leakfile        holder: write hwt_leak.txt and exit without closing
@@ -46,6 +47,7 @@
 #include "../kernel/syscall.h"
 #include "../kernel/task.h"
 #include "../kernel/mem.h"
+#include "../kernel/dev.h"    /* DEV_TIMER, IOCTL_TIMER_GET_US */
 #include "../kernel/vfs.h"
 #include "../kernel/fs.h"
 #include "../shell/shell.h"
@@ -598,6 +600,90 @@ static void mode_current(void)
 }
 
 /* =========================================================================
+ * flash-wake — core 1 is running again before a thread that woke during a
+ * flash erase gets core 0 (#43).  A counter keeps core 1 busy, a low thread
+ * writes files on core 0, and a high one wakes there at every tick and checks
+ * that the counter still moves.
+ * ========================================================================= */
+#define FW_NAME      "hwt_wake.txt"
+#define FW_WRITES    20u
+#define FW_STALL_US  2000u   /* stop waiting for core 1 after this long */
+#define FW_LIMIT_US  200u    /* core 1 only pauses for its own interrupts */
+#define FW_ERASE_US  10000u  /* a 1 ms sleep this long had an erase in it */
+
+static volatile bool      fw_quit, fw_done;
+static volatile uint32_t  fw_count, fw_ok, fw_erases, fw_stalls, fw_worst;
+
+static uint32_t fw_now(void)
+{
+    uint64_t us = 0u;
+    dev_ioctl(DEV_TIMER, IOCTL_TIMER_GET_US, &us);
+    return (uint32_t)us;
+}
+
+static void fw_counter(void *arg)
+{
+    (void)arg;
+    while (!fw_quit) {
+        fw_count++;
+    }
+}
+
+static void fw_writer(void *arg)
+{
+    (void)arg;
+    for (uint32_t i = 0u; i < FW_WRITES; i++) {
+        int fd = vfs_open(FW_NAME, VFS_O_WRONLY | VFS_O_CREAT | VFS_O_TRUNC);
+        if (fd < 0) {
+            continue;
+        }
+        bool wrote = vfs_write(fd, (const uint8_t *)"wake\n", 5u) == 5;
+        if (vfs_close(fd) == 0 && wrote) {
+            fw_ok++;
+        }
+    }
+    fw_done = true;
+}
+
+static void fw_waker(void *arg)
+{
+    (void)arg;
+    while (!fw_quit) {
+        uint32_t t0 = fw_now();
+        sys_sleep(1);
+        uint32_t count = fw_count;
+        uint32_t t1    = fw_now();
+        uint32_t stall = 0u;
+        while (fw_count == count && stall < FW_STALL_US && !fw_quit) {
+            stall = fw_now() - t1;
+        }
+        if (t1 - t0 > FW_ERASE_US) { fw_erases++; }
+        if (stall > FW_LIMIT_US)   { fw_stalls++; }
+        if (stall > fw_worst)      { fw_worst = stall; }
+    }
+}
+
+static void mode_flash_wake(void)
+{
+    fw_quit  = fw_done = false;
+    fw_count = fw_ok = fw_erases = fw_stalls = fw_worst = 0u;
+
+    bool ok = wk_start("hwt-count", fw_counter, 0, 1u, THREAD_AFFINITY_C1);
+    sys_sleep(20);                   /* let it reach core 1 */
+    ok = wk_start("hwt-waker", fw_waker, 0, 1u, THREAD_AFFINITY_C0) && ok;
+    ok = wk_start("hwt-writer", fw_writer, 0, 6u, THREAD_AFFINITY_C0) && ok;
+    bool done = ok && wait_flag(&fw_done, 30000u);
+    fw_quit = true;
+    sys_sleep(100);
+
+    shell_print("[hwtest]   %u erases seen, core 1 found stopped %u times, worst %u us\r\n",
+                (unsigned)fw_erases, (unsigned)fw_stalls, (unsigned)fw_worst);
+    check(done && fw_ok == FW_WRITES, "every file was written");
+    check(fw_erases >= FW_WRITES, "the high thread woke after the erases");
+    check(fw_stalls == 0u, "core 1 was running whenever the high thread was");
+}
+
+/* =========================================================================
  * Holder modes — the host acts while these hold a state
  * ========================================================================= */
 static void mode_holdmutex(void)
@@ -659,6 +745,7 @@ static const hwtest_mode_t modes[] = {
     { "kill-blocked", mode_kill_blocked, true, "a killed waiter is freed at once (#5)" },
     { "wake",       mode_wake,       true,  "a woken thread preempts lower ones at once (#41)" },
     { "current",    mode_current,    true,  "CURRENT_TCB is right while a thread changes core (#42)" },
+    { "flash-wake", mode_flash_wake, true,  "core 1 runs again before a woken thread does (#43)" },
     { "holdmutex",  mode_holdmutex,  false, "hold a mutex for 3 s" },
     { "holdfile",   mode_holdfile,   false, "keep hwt_hold.txt open for writing" },
     { "leakfile",   mode_leakfile,   false, "exit with hwt_leak.txt still open" },

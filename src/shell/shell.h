@@ -51,7 +51,9 @@ void shell_init(void);
  *              shell thread, after the built-in commands and AUTORUN=, with
  *              the filesystem mounted.  The shell has not waited for a USB
  *              host yet, so this also runs with no computer connected.  It
- *              must return soon: the shell starts after it.
+ *              must return soon: the shell starts after it.  It runs on the
+ *              shell's stack (DEFAULT_STACK_SIZE), and an AUTORUN= app may
+ *              already be running, so that app cannot rely on it.
  */
 void picoos_project_init(void);
 

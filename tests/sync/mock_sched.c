@@ -113,6 +113,7 @@ void sched_kill_point(void)            { mock_kill_point_calls++; }
  * changing mock_proc_serial (0 = no such process, other = PID reused). */
 uint32_t mock_proc_serial = 1u;
 uint32_t task_process_serial(uint32_t pid) { (void)pid; return mock_proc_serial; }
+void    sched_hold_preempt(bool hold)  { (void)hold; }
 void    sched_add_thread(tcb_t *t)     { (void)t; }
 void    sched_remove_thread(tcb_t *t)  { (void)t; }
 

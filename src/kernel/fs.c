@@ -190,7 +190,14 @@ static void do_flash_program(void *param)
 
 /* Run fn(param) through flash_safe_execute() on Core 0.  Returns PICO_OK
  * (0) or the SDK error code.  Before the scheduler starts (fs_init from
- * main) there is no current thread and main already runs on Core 0. */
+ * main) there is no current thread and main already runs on Core 0.
+ *
+ * The SDK turns Core 0's interrupts back on before it releases Core 1.  The
+ * tick that fell due during an erase fires in that gap and wakes every
+ * sleeper whose time has passed.  If one preempted us there, Core 1 would
+ * stay halted until we ran again (#43).  So hold preemption off, and yield
+ * first: that tick also uses up 1 ms of our slice, and a fresh slice cannot
+ * end on it. */
 static int fs_flash_safe(void (*fn)(void *), void *param)
 {
     tcb_t  *self  = CURRENT_TCB;
@@ -202,11 +209,14 @@ static int fs_flash_safe(void (*fn)(void *), void *param)
         while (get_core_num() != 0u) {
             sched_yield();          /* Core 0 picks us up at its next switch */
         }
+        sched_hold_preempt(true);
+        sched_yield();              /* come back with a full slice */
     }
 
     int rc = flash_safe_execute(fn, param, UINT32_MAX);
 
     if (self != NULL) {
+        sched_hold_preempt(false);
         self->affinity = saved;
     }
     if (rc != 0) {
