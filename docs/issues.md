@@ -11,7 +11,7 @@ entries are both, and say so.
 ## How this list works
 
 - **Numbers are permanent.** An issue keeps its number for life, and a number
-  is never reused. New issues take the next free number (**#42**).
+  is never reused. New issues take the next free number (**#43**).
 - **Severity:** *medium* means a user can hit it and it loses work or
   resources; *low* means narrow, cosmetic, or only reachable in unusual
   setups.
@@ -28,7 +28,6 @@ entries are both, and say so.
 | 10 | Medium | apps | Re-running `producer` strands a waiting `consumer` |
 | 13 | Medium | sync | L2 ignored waiter-pool failure, L3 same-stripe nesting deadlock, L4 `spinlock_init` panic |
 | 27 | Low–medium | kernel | A kill can hit an unrelated thread that reused a freed slot |
-| 15 | Low | wifi | The first report of a network can store a bogus RSSI |
 | 16 | Low | devices | `/dev/gpio` ioctls do not check the pin or the argument |
 | 19 | Low | apps | Two `pi` runs at once share the same static state |
 | 20 | Low | sync | L5 no owner check in `kmutex_unlock`, L6 queue copy with IRQs off, L8 unused functions |
@@ -109,18 +108,6 @@ under the lock before acting.
 ---
 
 ## Low
-
-### #15 — The first report of a network can store a bogus RSSI
-
-**Where:** `scan_result_cb()` in `src/kernel/wifi.c`.
-
-The CYW43 firmware sometimes reports RSSI ≥ 0, which is not a real reading.
-Repeat reports of a known BSSID filter it out (`if (r->rssi < 0)`), but the
-first report is stored as is, so a network can show a positive RSSI until it
-is heard again.
-
-**Fix idea:** apply the same filter when a slot is first filled (store a floor
-value, or skip the report).
 
 ### #16 / #32 — `/dev/gpio` checks nothing and initialises nothing
 
@@ -286,6 +273,8 @@ left. Allocating the buffers when `scantest` starts would return it.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
+| 42 | `CURRENT_TCB` gave the other core's thread if the caller was moved while reading it. `wifi_lwip_begin()` could then pin the wrong thread and hold the WiFi lock for ever | 0.6.0 | |
+| 15 | WiFi scans stored bogus RSSI readings (0 or more, or about -95 for a strong network); now the strongest reading of a scan is kept | 0.6.0 | |
 | 41 | A woken thread waited up to 10 ms to preempt a lower one; frequent preemption starved equal-priority threads | 0.5.4 | fd30662 |
 | 5 | A thread killed while blocked leaked if its primitive was never signalled | 0.5.2 | a2c9829 |
 | 7 | Names of 16+ characters stored cut short, duplicated on each create | 0.5.1 | 240f197 |

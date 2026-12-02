@@ -230,8 +230,9 @@ CURRENT_TCB->affinity = THREAD_AFFINITY_C1;
 CURRENT_TCB->affinity = THREAD_AFFINITY_ANY;
 ```
 
-`CURRENT_TCB` is a macro that expands to `current_tcb[get_core_num()]` — the
-TCB pointer for whichever core evaluates it.
+`CURRENT_TCB` is the calling thread's own TCB.  It calls `task_current()`, which reads
+it with interrupts off.  Never index `current_tcb[]` with `get_core_num()` yourself: a
+thread moved to the other core between the two steps gets another thread's TCB.
 
 | Constant | Value | Meaning |
 |----------|-------|---------|
@@ -734,7 +735,7 @@ typedef struct {
 } wifi_scan_result_t;
 ```
 
-Up to `WIFI_MAX_SCAN_RESULTS` (16) results are stored internally, one per BSSID: repeat reports of the same BSS during a scan refresh its RSSI instead of using another slot.
+Up to `WIFI_MAX_SCAN_RESULTS` (16) results are stored internally, one per BSSID: repeat reports of the same BSS during a scan keep its strongest RSSI instead of using another slot.
 
 **Where the radio code runs.**  picoOS links `pico_cyw43_arch_lwip_threadsafe_background`,
 so CYW43, lwIP and BTstack work runs in the SDK async context: a low-priority IRQ on
@@ -803,6 +804,29 @@ typedef struct {
 One subscriber at a time.  Continuous mode and one-shot `wifi_scan()` refuse each other
 with `WIFI_ERR_BUSY`.  If the subscriber's process exits, the `wifi-poll` thread stops
 the scan by itself.  Scanning while connected works but takes airtime from traffic.
+
+**The board's own network (access point).**  `wifi_ap_start()` makes a WPA2 network that
+computers join directly, with no router.  The board is at `WIFI_AP_IP_STR`
+(192.168.77.1) and gives out addresses with a small DHCP server (`kernel/dhcpd.c`).  It
+sends no gateway or DNS server, so a computer that is also wired keeps its internet.
+
+| Function | Returns |
+|----------|---------|
+| `wifi_ap_start(ssid, password, channel)` | `0`, `WIFI_ERR_ARG`, `WIFI_ERR_NOMEM` or `WIFI_ERR_BIND`. Password 8-63 characters, channel 1-11 |
+| `wifi_ap_stop()` | — (safe when not running) |
+| `wifi_ap_is_up()` | `true` while it is on |
+| `wifi_ap_clients()` | Number of computers joined |
+
+**The shell over WiFi** (`kernel/netcon.h`).  `netcon_start()` listens on TCP port 7777 of
+that network, and `netcon_stop()` ends it.  It is a second console beside USB: output goes
+to both, and both can type.  There is no log-in, so the network's password is the only
+protection.  One computer can connect at a time.  Printing never waits for the network: if
+the 4 KB buffer fills, output is dropped and `[some output was lost]` is sent.  A computer
+that vanishes is dropped after about 15 s.
+
+From the shell, `wifi ap <ssid> <password> [channel]` starts both and `wifi ap off` stops
+them.  On the computer, join the network and run
+`python3 tools/console.py --host 192.168.77.1`.
 
 **Multicast UDP** — a socket-style wrapper so applications never call lwIP or the
 CYW43 driver directly.  The link must be up before `wifi_mcast_open()`.
@@ -1197,7 +1221,7 @@ heap, leaving ~32 KB for other allocations.
 | `THREAD_AFFINITY_C1` | 1 | Core 1 only |
 
 Set via `CURRENT_TCB->affinity = THREAD_AFFINITY_C1;` (etc.) at thread start.  
-`CURRENT_TCB` expands to `current_tcb[get_core_num()]`.
+`CURRENT_TCB` is the calling thread (`task_current()`).
 
 ### Synchronization Primitives
 

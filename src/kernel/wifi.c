@@ -16,6 +16,7 @@
 
 #include "kernel/arch.h"
 #include "kernel/wifi.h"
+#include "kernel/netcon.h"
 #include "kernel/scanbuf.h"
 #include "kernel/sync.h"
 #include "kernel/task.h"
@@ -154,6 +155,8 @@ typedef struct {
     int16_t  snr;
 } wifi_bss_info_t;
 
+#define WIFI_RSSI_FLOOR (-100)  /* heard, but with no usable reading yet */
+
 #define BSS_INFO_OFS    12u   /* buflen, version, sync_id, bss_count */
 #define BSS_HT_CAP_40MHZ 0x0002u
 
@@ -221,10 +224,11 @@ static int scan_result_cb(void *env, const cyw43_ev_scan_result_t *r)
     /* The chip reports each BSS many times per scan (every beacon / probe
      * response it hears).  Refresh the existing slot instead of taking a new
      * one, or the buffer fills with repeats and later networks are lost.
-     * rssi >= 0 is a bogus reading the firmware sometimes sends; skip it. */
+     * Keep the strongest reading.  The firmware sometimes sends a bogus one:
+     * rssi >= 0, or about -95 for a network that is really strong. */
     for (int k = 0; k < i; k++) {
         if (memcmp(buf[k].bssid, r->bssid, 6) == 0) {
-            if (r->rssi < 0) {
+            if (r->rssi < 0 && r->rssi > buf[k].rssi) {
                 buf[k].rssi = r->rssi;
                 fill_extra(&buf[k], r);
             }
@@ -247,7 +251,7 @@ static int scan_result_cb(void *env, const cyw43_ev_scan_result_t *r)
     memcpy(e->ssid, r->ssid, len);
     e->ssid[len] = '\0';
     memcpy(e->bssid, r->bssid, 6);
-    e->rssi      = r->rssi;
+    e->rssi      = r->rssi < 0 ? r->rssi : WIFI_RSSI_FLOOR;
     e->channel   = r->channel;
     e->auth_mode = (uint8_t)r->auth_mode;
     fill_extra(e, r);
@@ -923,13 +927,39 @@ static int cmd_wifi(int argc, char **argv)
         return 0;
     }
 
-    shell_print("Usage: wifi [status|scan|watch [n]|connect <ssid> [pw]|disconnect]\r\n");
+    if (strcmp(sub, "ap") == 0) {
+        if (argc >= 3 && strcmp(argv[2], "off") == 0) {
+            netcon_stop();
+            wifi_ap_stop();
+            shell_print("Access point off\r\n");
+            return 0;
+        }
+        if (argc >= 4) {
+            int rc = wifi_ap_start(argv[2], argv[3], (uint8_t)(argc >= 5 ? atoi(argv[4]) : 6));
+            if (rc == 0) { rc = netcon_start(); }
+            if (rc != 0) {
+                shell_print("Failed (%d)\r\n", rc);
+                return rc;
+            }
+        }
+        if (wifi_ap_is_up()) {
+            shell_print("Access point on: " WIFI_AP_IP_STR " port %u, %d joined, console %s\r\n",
+                        (unsigned)NETCON_PORT, wifi_ap_clients(),
+                        netcon_connected() ? "in use" : "free");
+        } else {
+            shell_print("Access point off.  wifi ap <ssid> <password> [channel]\r\n");
+        }
+        return 0;
+    }
+
+    shell_print("Usage: wifi [status|scan|watch [n]|connect <ssid> [pw]|disconnect|\r\n"
+                "             ap [<ssid> <password> [channel]|off]]\r\n");
     return -1;
 }
 
 static const shell_cmd_t wifi_cmd = {
     "wifi",
-    "wifi [status|scan|watch [n]|connect <ssid> [pw]|disconnect]",
+    "wifi [status|scan|watch [n]|connect <ssid> [pw]|disconnect|ap]",
     cmd_wifi
 };
 

@@ -2,8 +2,8 @@
 # Version
 # ---------------------------------------------------------------------------
 set(PICOOS_VERSION_MAJOR 0)
-set(PICOOS_VERSION_MINOR 5)
-set(PICOOS_VERSION_EDIT  5)
+set(PICOOS_VERSION_MINOR 6)
+set(PICOOS_VERSION_EDIT  0)
 
 message(STATUS "picoOS version        : ${PICOOS_VERSION_MAJOR}.${PICOOS_VERSION_MINOR}.${PICOOS_VERSION_EDIT}")
 
@@ -239,7 +239,8 @@ if(PICOOS_LED_ENABLE)
 endif()
 
 if(PICOOS_HAS_WIFI)
-    list(APPEND PICOOS_SOURCES kernel/wifi.c kernel/scanbuf.c)
+    list(APPEND PICOOS_SOURCES kernel/wifi.c kernel/scanbuf.c
+         kernel/wifi_ap.c kernel/dhcpd.c kernel/netcon.c)
     if(PICOOS_INCLUDE_DEMO_APPS)
         list(APPEND PICOOS_SOURCES apps/scantest.c)
     endif()

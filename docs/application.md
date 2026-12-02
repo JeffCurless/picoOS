@@ -49,6 +49,7 @@ replacements:
 | `time_us_64()` | `dev_ioctl(DEV_TIMER, IOCTL_TIMER_GET_US, &us)` |
 | `pico_get_unique_board_id()` | `dev_ioctl(DEV_FLASH, IOCTL_FLASH_GET_UID, uid)` |
 | `cyw43_wifi_get_mac()` | `wifi_get_mac()` |
+| `cyw43_arch_enable_ap_mode()` | `wifi_ap_start()` |
 | lwIP `udp_*` / `igmp_*` / `pbuf_*` | `wifi_mcast_open()` / `wifi_mcast_send()` / `wifi_mcast_close()` |
 | reading CYW43 scan results directly | `wifi_copy_scan_results()` / `bt_copy_scan_results()` |
 

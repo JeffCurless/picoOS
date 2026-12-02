@@ -27,6 +27,7 @@ import argparse
 import sys
 import os
 import select
+import socket
 import threading
 import time
 import tty
@@ -96,6 +97,72 @@ def _port_busy(e: Exception) -> bool:
     (flock from exclusive=True, or TIOCEXCL)."""
     msg = str(e)
     return "exclusively lock" in msg or "Errno 11" in msg or "Errno 16" in msg
+
+
+# ---------------------------------------------------------------------------
+# WiFi: the shell over TCP (src/kernel/netcon.h)
+# ---------------------------------------------------------------------------
+
+NETCON_PORT = 7777
+TCP_PREFIX  = "tcp://"          # how --host is passed around as a "port"
+
+
+class TcpSerial:
+    """The parts of serial.Serial this program uses, over a TCP connection."""
+
+    def __init__(self, url: str, timeout: float = 0.1):
+        self.port = url
+        self._timeout = timeout
+        self._buf = b""
+        try:
+            self._sock = socket.create_connection(
+                (url[len(TCP_PREFIX):], NETCON_PORT), 3)
+        except OSError as e:
+            raise serial.SerialException(str(e)) from e
+        self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+    def _fill(self, timeout: float):
+        try:
+            if select.select([self._sock], [], [], timeout)[0]:
+                data = self._sock.recv(4096)
+                if not data:
+                    raise OSError("connection closed")
+                self._buf += data
+        except (OSError, ValueError) as e:
+            raise serial.SerialException(str(e)) from e
+
+    @property
+    def in_waiting(self) -> int:
+        if not self._buf:
+            self._fill(0)
+        return len(self._buf)
+
+    def read(self, size: int = 1) -> bytes:
+        if not self._buf:
+            self._fill(self._timeout)
+        data, self._buf = self._buf[:size], self._buf[size:]
+        return data
+
+    def write(self, data: bytes):
+        try:
+            self._sock.sendall(data)
+        except OSError as e:
+            raise serial.SerialException(str(e)) from e
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self._sock.close()
+
+
+def open_port(port: str, baud: int):
+    if port.startswith(TCP_PREFIX):
+        return TcpSerial(port)
+    # exclusive=True takes an flock on the device so a second console (another
+    # terminal, another checkout) can't open the same port and silently steal
+    # half the output.
+    return serial.Serial(port, baud, timeout=0.1, exclusive=True)
 
 
 # ---------------------------------------------------------------------------
@@ -170,10 +237,7 @@ def _wait_for_connection(port: "str | None", baud: int, stdin_fd: int,
         p = port or find_pico_port()
         if p:
             try:
-                # exclusive=True takes an flock on the device so a second
-                # console (another terminal, another checkout) can't open the
-                # same port and silently steal half the output.
-                ser = serial.Serial(p, baud, timeout=0.1, exclusive=True)
+                ser = open_port(p, baud)
                 # Brief settle for the CDC stack — do NOT reset_input_buffer()
                 # here because the Pico may already be sending its boot banner
                 # and we would silently discard it.
@@ -362,7 +426,7 @@ def open_connection(port: "str | None", baud: int) -> serial.Serial:
         print(f"[console] Using port {port}")
 
     try:
-        ser = serial.Serial(port, baud, timeout=0.1, exclusive=True)
+        ser = open_port(port, baud)
     except serial.SerialException as e:
         if _port_busy(e):
             print(f"ERROR: {port} is in use by another process "
@@ -418,6 +482,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
              "Auto-detected if not specified.",
     )
     parser.add_argument(
+        "--host",
+        metavar="ADDRESS",
+        default=None,
+        help="Connect over WiFi instead, to a board running its own network "
+             "(shell command: wifi ap).  Its address is 192.168.77.1.",
+    )
+    parser.add_argument(
         "--baud", "-b",
         metavar="BAUD",
         type=int,
@@ -456,6 +527,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main():
     parser = build_arg_parser()
     args = parser.parse_args()
+    if args.host:
+        if args.port:
+            parser.error("use --host or --port, not both")
+        args.port = TCP_PREFIX + args.host
 
     if args.list_ports:
         list_serial_ports()

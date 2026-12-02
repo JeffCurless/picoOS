@@ -206,12 +206,26 @@ typedef struct pcb {
 /* -------------------------------------------------------------------------
  * Per-core "currently running" TCB pointer.
  * current_tcb[0] = Core 0's running thread; current_tcb[1] = Core 1's.
- * CURRENT_TCB expands to the slot for whichever core evaluates it.
+ * Only the scheduler indexes it; everyone else uses CURRENT_TCB.
  * There is exactly one definition (in task.c).
  * ------------------------------------------------------------------------- */
 
 extern tcb_t * volatile current_tcb[2];
-#define CURRENT_TCB  current_tcb[get_core_num()]
+
+/* The calling thread.  Interrupts are off for the read because it takes two
+ * steps: a thread moved to the other core after reading the core number would
+ * get the thread that now runs on its old core (#42).  The SDK's
+ * get_core_num() is also a plain read, which a compiler may reuse; turning
+ * interrupts off makes it read again.  The result stays right however often
+ * the caller moves, so keep it rather than asking twice. */
+static inline tcb_t *task_current(void)
+{
+    uint32_t save = save_and_disable_interrupts();
+    tcb_t   *self = current_tcb[get_core_num()];
+    restore_interrupts(save);
+    return self;
+}
+#define CURRENT_TCB  task_current()
 
 /* -------------------------------------------------------------------------
  * Task manager API

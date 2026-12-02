@@ -32,6 +32,12 @@
 /* -------------------------------------------------------------------------
  * Version — defined by CMakeLists.txt via target_compile_definitions
  * ------------------------------------------------------------------------- */
+#ifdef PICOOS_WIFI_ENABLE
+#  include "../kernel/netcon.h"
+#  define NETCON_CONNECTED()  netcon_connected()
+#else
+#  define NETCON_CONNECTED()  false
+#endif
 #include "../kernel/dev.h"   /* dev_console_poll; DEV_DISPLAY, IOCTL_DISP_* */
 #ifdef PICOOS_DISPLAY_ENABLE
 #include "../drivers/display.h"
@@ -1155,7 +1161,7 @@ void shell_run(void)
      * until the CDC link is confirmed live before printing anything;
      * otherwise stdio_usb_out_chars() silently discards the output. */
 #if defined(__arm__) || defined(__thumb__)
-    while (!stdio_usb_connected()) {
+    while (!stdio_usb_connected() && !NETCON_CONNECTED()) {
         dev_console_poll();
         sys_sleep(5);
     }

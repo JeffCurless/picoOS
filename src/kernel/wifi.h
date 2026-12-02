@@ -151,6 +151,29 @@ int          wifi_disconnect(void);
 const char  *wifi_get_ip_str(void);  /* returns dotted-decimal IP, or "0.0.0.0" */
 int          wifi_get_mac(uint8_t mac[6]);  /* STA MAC address; 0 on success */
 
+/* --- The board's own network (access point) -------------------------------
+ *
+ * wifi_ap_start() makes a WPA2 network that computers can join.  The board is
+ * at WIFI_AP_IP and gives them addresses by DHCP.  There is no internet on it.
+ * It replaces a network that is already up, dropping whoever had joined.
+ * It takes a few hundred ms.
+ *
+ *   ssid      1-32 characters
+ *   password  8-63 characters
+ *   channel   1-11
+ *
+ * 0, WIFI_ERR_ARG, WIFI_ERR_NOMEM or WIFI_ERR_BIND.  The radio has one
+ * channel, so joining another network with wifi_connect() at the same time may
+ * move or disturb this one.
+ * ------------------------------------------------------------------------- */
+#define WIFI_AP_IP      192, 168, 77, 1
+#define WIFI_AP_IP_STR  "192.168.77.1"
+
+int  wifi_ap_start(const char *ssid, const char *password, uint8_t channel);
+void wifi_ap_stop(void);
+bool wifi_ap_is_up(void);
+int  wifi_ap_clients(void);   /* computers joined now */
+
 /* --- Multicast UDP -------------------------------------------------------
  *
  * A minimal socket-style wrapper around lwIP so applications never touch

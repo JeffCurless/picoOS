@@ -35,6 +35,7 @@
  *   run hwtest fs-fds          self-checking: readers during a write, deleted-file fds (#31, #8)
  *   run hwtest kill-blocked    self-checking: a killed waiter is freed at once (#5)
  *   run hwtest wake            self-checking: a woken thread preempts lower ones at once (#41)
+ *   run hwtest current         self-checking: CURRENT_TCB while changing core (#42)
  *   run hwtest holdmutex       holder: lock a mutex for HOLD_MS, then unlock
  *   run hwtest holdfile        holder: keep hwt_hold.txt open for writing, forever
  *   run hwtest leakfile        holder: write hwt_leak.txt and exit without closing
@@ -546,6 +547,57 @@ static void mode_wake(void)
 }
 
 /* =========================================================================
+ * current (#42) — CURRENT_TCB is the calling thread, even if the thread is
+ * moved to the other core while it reads it.  Three threads keep changing
+ * core and compare it with what it was at the start.
+ * ========================================================================= */
+#define CU_MS  4000u
+
+static volatile uint32_t cu_wrong, cu_moves, cu_done;
+
+static void cu_mover(void *arg)
+{
+    (void)arg;
+    uint32_t irq = save_and_disable_interrupts();
+    tcb_t   *me  = current_tcb[get_core_num()];
+    restore_interrupts(irq);
+
+    uint32_t wrong = 0u, moves = 0u, last = get_core_num();
+    uint64_t end   = time_us_64() + CU_MS * 1000u;
+    while (time_us_64() < end) {
+        me->affinity = (int8_t)(last ^ 1u);     /* obeyed at the next switch */
+        for (uint32_t i = 0u; i < 500u; i++) {
+            if (CURRENT_TCB != me) { wrong++; }
+        }
+        uint32_t core = get_core_num();
+        if (core != last) { moves++; last = core; }
+    }
+    me->affinity = THREAD_AFFINITY_ANY;
+
+    irq = spin_lock_blocking(spin_lock_instance(PICO_SPINLOCK_ID_STRIPED_FIRST));
+    cu_wrong += wrong;
+    cu_moves += moves;
+    cu_done++;
+    spin_unlock(spin_lock_instance(PICO_SPINLOCK_ID_STRIPED_FIRST), irq);
+}
+
+static void mode_current(void)
+{
+    cu_wrong = cu_moves = cu_done = 0u;
+    for (int i = 0; i < 3; i++) {
+        wk_start("hwt-mover", cu_mover, i, 6u, THREAD_AFFINITY_ANY);
+    }
+    for (uint32_t t = 0u; t < CU_MS + 4000u && cu_done < 3u; t += 100u) {
+        sys_sleep(100);
+    }
+    shell_print("[hwtest]   %u moves between cores, wrong thread %u times\r\n",
+                (unsigned)cu_moves, (unsigned)cu_wrong);
+    check(cu_done == 3u, "every thread finished");
+    check(cu_moves > 100u, "the threads did change core");
+    check(cu_wrong == 0u, "CURRENT_TCB is always the calling thread");
+}
+
+/* =========================================================================
  * Holder modes — the host acts while these hold a state
  * ========================================================================= */
 static void mode_holdmutex(void)
@@ -606,6 +658,7 @@ static const hwtest_mode_t modes[] = {
     { "fs-fds",     mode_fs_fds,     true,  "readers during a write, deleted-file fds (#31, #8)" },
     { "kill-blocked", mode_kill_blocked, true, "a killed waiter is freed at once (#5)" },
     { "wake",       mode_wake,       true,  "a woken thread preempts lower ones at once (#41)" },
+    { "current",    mode_current,    true,  "CURRENT_TCB is right while a thread changes core (#42)" },
     { "holdmutex",  mode_holdmutex,  false, "hold a mutex for 3 s" },
     { "holdfile",   mode_holdfile,   false, "keep hwt_hold.txt open for writing" },
     { "leakfile",   mode_leakfile,   false, "exit with hwt_leak.txt still open" },

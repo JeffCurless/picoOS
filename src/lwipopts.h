@@ -59,10 +59,12 @@
 
 /* ---- TCP tuning (conservative for RP2040) --------------------------------- */
 #define TCP_MSS                     1460
-#define TCP_WND                     (4 * TCP_MSS)
+#define TCP_WND                     (2 * TCP_MSS)   /* netcon.c holds one window */
 #define TCP_SND_BUF                 (4 * TCP_MSS)
 #define TCP_SND_QUEUELEN            ((2 * (TCP_SND_BUF) + (TCP_MSS - 1)) / (TCP_MSS))
 #define MEMP_NUM_TCP_SEG            16
+#define LWIP_TCP_KEEPALIVE          1       /* netcon: notice a vanished computer */
+#define MEMP_NUM_UDP_PCB            6       /* DHCP client and server, 2 multicast */
 
 /* ---- Callbacks ------------------------------------------------------------ */
 #define LWIP_NETIF_STATUS_CALLBACK  1   /* called when IP address changes      */

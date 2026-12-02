@@ -49,3 +49,18 @@ def test_hwtest_app_present(ctx):
 def test_wifi_status(ctx):
     out = ctx.pico.cmd("wifi status")
     check("WiFi state:" in out, "wifi status answers")
+
+
+@requires("wifi")
+def test_access_point(ctx):
+    """The board's own network starts, restarts on new settings, and stops."""
+    p = ctx.pico
+    try:
+        check("Failed" in p.cmd("wifi ap hwtest short"), "a short password is refused")
+        for channel in (6, 11):
+            out = p.cmd(f"wifi ap picoOS-hwtest hwtest-pass {channel}", timeout=10.0)
+            check("Access point on: 192.168.77.1" in out, f"starts on channel {channel}")
+        check("netcon" in p.cmd("threads"), "the console thread runs")
+    finally:
+        p.cmd("wifi ap off", timeout=10.0)
+    check("Access point off" in p.cmd("wifi ap"), "stops")

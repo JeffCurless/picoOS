@@ -221,7 +221,7 @@ Built-in commands:
 
 Optional commands registered at init:
 
-* `wifi [status|scan|connect|disconnect]` — pico_w / pico2_w only
+* `wifi [status|scan|connect|disconnect|ap]` — pico_w / pico2_w only
 * `bt [status|scan]` — pico_w / pico2_w only
 * `display <subcmd>` — ST7789 display control (when `PICOOS_DISPLAY_SHELL`)
 * `led <r> <g> <b>` — RGB LED control (when `PICOOS_LED_SHELL`)

@@ -153,3 +153,18 @@ add_executable(test_scanbuf
 target_include_directories(test_scanbuf PRIVATE ${KERNEL_SRC} ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(test_scanbuf PRIVATE ${TEST_FLAGS})
 add_test(NAME scanbuf COMMAND test_scanbuf)
+
+# ---------------------------------------------------------------------------
+# DHCP server tests
+#
+# dhcpd.c turns a request into a reply and calls nothing else, so it builds on
+# its own.  The sanitizers catch any read outside a damaged packet.
+# ---------------------------------------------------------------------------
+add_executable(test_dhcpd
+    dhcpd/test_dhcpd.c
+    ${KERNEL_SRC}/dhcpd.c
+)
+target_include_directories(test_dhcpd PRIVATE ${KERNEL_SRC} ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_dhcpd PRIVATE ${TEST_FLAGS} -fsanitize=address,undefined)
+target_link_options(test_dhcpd PRIVATE -fsanitize=address,undefined)
+add_test(NAME dhcpd COMMAND test_dhcpd)
