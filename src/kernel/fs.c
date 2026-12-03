@@ -17,6 +17,7 @@
 #include "arch.h"   /* XIP_BASE, flash_safe_execute, multicore helpers */
 #include "sync.h"   /* kmutex_t */
 #include "sched.h"  /* sched_yield — move to core 0 for flash writes */
+#include "../shell/shell.h"   /* shell_print */
 
 #include <stdio.h>
 
@@ -220,7 +221,7 @@ static int fs_flash_safe(void (*fn)(void *), void *param)
         self->affinity = saved;
     }
     if (rc != 0) {
-        printf("[fs] flash operation failed (rc %d)\r\n", rc);
+        shell_print("[fs] flash operation failed (rc %d)\r\n", rc);
     }
     return rc;
 }
@@ -464,7 +465,7 @@ void fs_format(void)
 
     superblock_flush();
 
-    printf("[fs] format complete\r\n");
+    shell_print("[fs] format complete\r\n");
     fs_give_lock();
 }
 

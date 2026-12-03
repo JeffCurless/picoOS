@@ -82,9 +82,10 @@ Jeff Curless · November 2026
     - [8.8 Sharing hardware locks: the stripe pool](#s-8-8)
     - [8.9 Deadlock](#s-8-9)
     - [8.10 Priority inversion](#s-8-10)
-    - [8.11 Known sharp edges](#s-8-11)
-    - [8.12 Try this](#s-8-12)
-    - [8.13 Think about it](#s-8-13)
+    - [8.11 Locks that belong to a core](#s-8-11)
+    - [8.12 Known sharp edges](#s-8-12)
+    - [8.13 Try this](#s-8-13)
+    - [8.14 Think about it](#s-8-14)
 - [Chapter 9 — Message Passing](#ch-9)
     - [9.1 The message queue](#s-9-1)
     - [9.2 Reading the producer and consumer](#s-9-2)
@@ -201,7 +202,7 @@ Keep a Pico plugged in and a terminal open while you read. An operating system i
 - `$ ./build pico` — a command typed on your computer.
 - **RP2040** means the original Pico and Pico W; **RP2350** means the Pico 2 and Pico 2 W.
 
-This edition describes picoOS v0.6.1.
+This edition describes picoOS v0.6.2.
 
 <a id="ch-1"></a>
 ## Chapter 1 — Getting Started
@@ -254,7 +255,7 @@ From the picoOS directory:
 ./build             # builds all 12 variants
 ```
 
-`build` is a script, not a folder. Never delete it. picoOS treats every compiler warning in its own code as an error, so a build either finishes cleanly or stops at the first variant with a problem and prints `BUILD FAILED`. Each board is compiled in its own `builds/<board>_<variant>/` directory, and the finished images are copied to `kits/`. A file name such as `picoos_D-v0.6.1.uf2` means: pico board, Display Pack build (`_D`), version 0.6.0. `_D2` means Display Pack 2; no suffix means no display.
+`build` is a script, not a folder. Never delete it. picoOS treats every compiler warning in its own code as an error, so a build either finishes cleanly or stops at the first variant with a problem and prints `BUILD FAILED`. Each board is compiled in its own `builds/<board>_<variant>/` directory, and the finished images are copied to `kits/`. A file name such as `picoos_D-v0.6.2.uf2` means: pico board, Display Pack build (`_D`), version 0.6.0. `_D2` means Display Pack 2; no suffix means no display.
 
 <a id="s-1-4"></a>
 ### 1.4 Flash
@@ -277,7 +278,7 @@ The script finds the Pico by its USB ID. You should see a banner like this:
 
 ```
 =======================================================
-picoOS  v0.6.1
+picoOS  v0.6.2
 
   Platform : RP2040, dual ARM Cortex-M0+ (133 MHz max)
   Options  : DISPLAY_PACK
@@ -411,7 +412,7 @@ cmake -B builds/picow_nobt -DPICO_BOARD=picow \
 make -j4 -C builds/picow_nobt
 ```
 
-CMake prints a summary of the options it settled on, and the boot banner's `Options` line shows what the image contains. Check it, because the file name records only the board and the display: this image is called `picowos-v0.6.1.uf2`, the same as the standard Pico W build with Bluetooth.
+CMake prints a summary of the options it settled on, and the boot banner's `Options` line shows what the image contains. Check it, because the file name records only the board and the display: this image is called `picowos-v0.6.2.uf2`, the same as the standard Pico W build with Bluetooth.
 
 <a id="s-2-6"></a>
 ### 2.6 Three words you will meet everywhere
@@ -1141,7 +1142,14 @@ A high-priority thread H waits for a mutex held by low-priority thread L. A medi
 The usual fix is **priority inheritance**: while L holds a mutex that H wants, L temporarily runs at H's priority. picoOS does not do this. It is one of the projects in Chapter 16.
 
 <a id="s-8-11"></a>
-### 8.11 Known sharp edges
+### 8.11 Locks that belong to a core
+
+The Pico SDK has locks of its own, and they were written for programs without threads. Their owner is a *core*. That breaks in a threaded kernel. Say thread L is printing on core 0 and holds the SDK's USB lock when a more urgent thread H preempts it and prints too. The SDK sees core 0 asking for a lock that core 0 already owns, decides that this is a deadlock, and throws H's text away. Until v0.6.2 picoOS lost output this way: a thread that printed at every tick, while others printed too, lost up to 27 of its 300 lines.
+
+The cure is a picoOS mutex in front of the SDK's lock, so that the *thread* waits its turn before the SDK is asked. `shell_print()` takes it with `dev_console_lock()`, and the WiFi driver is guarded in the same way (Chapter 15). `dev_console_lock()` waits for at most one second. Remember the last section: if busy threads starve the one that is printing, an endless wait would pass its trouble on to every thread that prints.
+
+<a id="s-8-12"></a>
+### 8.12 Known sharp edges
 
 picoOS's mutex is simple on purpose. Each of these is a deliberate teaching point:
 
@@ -1151,15 +1159,15 @@ picoOS's mutex is simple on purpose. Each of these is a deliberate teaching poin
 - **Killing a waiter.** A thread killed while it waits is taken out of the waiter list and freed at once (8.5). The kill has to take the lock's spinlock first, then the scheduler's, in the same order as every other path. If the thread is in the middle of blocking on the other core, the kill yields and tries again a moment later.
 - **A race that was real.** Between `spinlock_irq_release()` and the context switch in `kmutex_lock()`, the thread is still running on its core. If the other core woke it in that tiny window, the scheduler could start it on the second core while it was still on the first: two cores on one stack. `docs/locking.md` listed this as a suspected race, and it is now fixed. The scheduler records each core's running thread under `sched_lock`, and `sched_next_thread()` skips a READY thread that is still current on the other core. Note what the bug was: every step held the right lock, but READY did not mean "not running". A test that hammers one mutex from both cores is still worth writing.
 
-<a id="s-8-12"></a>
-### 8.12 Try this
+<a id="s-8-13"></a>
+### 8.13 Try this
 
 - Write the two-worker `counter++` app above and run it. Print the total. Then protect the loop with a `kmutex_t` and run it again. Time both versions with `dev_ioctl(DEV_TIMER, IOCTL_TIMER_GET_US, …)`.
 - Pin both workers to core 0 with affinity and run the unprotected version again. Do you still lose increments? Why fewer?
 - Write two threads that take two mutexes in opposite orders, build with `PICOOS_LOCK_DEBUG=ON`, and read the report.
 
-<a id="s-8-13"></a>
-### 8.13 Think about it
+<a id="s-8-14"></a>
+### 8.14 Think about it
 
 1. Why does a spinlock make sense for the heap but a mutex for the filesystem?
 2. A semaphore initialised to 1 behaves almost like a mutex. What is the difference?
@@ -1885,7 +1893,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 **A**
 
-- affinity — [4.1](#s-4-1), [5.3](#s-5-3), [6.3](#s-6-3), [8.12](#s-8-12), [9.2](#s-9-2), [12.5](#s-12-5), [14.2](#s-14-2)
+- affinity — [4.1](#s-4-1), [5.3](#s-5-3), [6.3](#s-6-3), [8.13](#s-8-13), [9.2](#s-9-2), [12.5](#s-12-5), [14.2](#s-14-2)
 - applications, writing — [14](#ch-14), [14.1](#s-14-1), [14.2](#s-14-2), [14.3](#s-14-3), [14.4](#s-14-4), [14.5](#s-14-5)
 - `app_table[]` — [5.2](#s-5-2), [7.10](#s-7-10), [14.1](#s-14-1), [14.3](#s-14-3), [A.2](#s-a-2)
 - `arch.h` — [14.1](#s-14-1)
@@ -1902,7 +1910,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - BOOTSEL — [1.4](#s-1-4), [13.3](#s-13-3)
 - boundary-tag allocator — [7.5](#s-7-5)
 - buddy allocator — [7.7](#s-7-7), [16.2](#s-16-2)
-- build options — [2.5](#s-2-5), [4.3](#s-4-3), [7.5](#s-7-5), [8.9](#s-8-9), [8.12](#s-8-12), [15.5](#s-15-5)
+- build options — [2.5](#s-2-5), [4.3](#s-4-3), [7.5](#s-7-5), [8.9](#s-8-9), [8.13](#s-8-13), [15.5](#s-15-5)
 - `build` script — [P.4](#s-p-4), [1.3](#s-1-3), [2.5](#s-2-5), [7.9](#s-7-9), [12.8](#s-12-8), [14.4](#s-14-4), [15.5](#s-15-5)
 - `BUTTONA=` … `BUTTONY=` — [13.4](#s-13-4)
 
@@ -1926,10 +1934,10 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 **D**
 
-- deadlock — [2.5](#s-2-5), [8.9](#s-8-9)
+- deadlock — [2.5](#s-2-5), [8.9](#s-8-9), [8.11](#s-8-11)
 - `dev_console_poll()` — [5.4](#s-5-4), [6.2](#s-6-2)
 - `device_t` — [11.1](#s-11-1)
-- `dev_ioctl()` — [8.12](#s-8-12), [10.4](#s-10-4), [11.2](#s-11-2), [14.1](#s-14-1), [14.2](#s-14-2)
+- `dev_ioctl()` — [8.13](#s-8-13), [10.4](#s-10-4), [11.2](#s-11-2), [14.1](#s-14-1), [14.2](#s-14-2)
 - Dijkstra, Edsger — [8.6](#s-8-6)
 - Display Pack — [P](#ch-p), [1.1](#s-1-1), [1.3](#s-1-3), [2.4](#s-2-4), [2.5](#s-2-5), [4.2](#s-4-2), [7.3](#s-7-3), [7.5](#s-7-5), [7.10](#s-7-10), [11.1](#s-11-1), [13.3](#s-13-3), [13.4](#s-13-4), [A.2](#s-a-2)
 - `dropped` counter — [15.3](#s-15-3), [15.7](#s-15-7)
@@ -1977,13 +1985,13 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 - kernel process (PID 1) — [3.2](#s-3-2), [4.2](#s-4-2), [15.1](#s-15-1)
 - `kfree()` — [7.5](#s-7-5), [7.8](#s-7-8), [8.9](#s-8-9), [14.1](#s-14-1), [14.2](#s-14-2), [16.2](#s-16-2), [A.3](#s-a-3)
-- `kill`, `killproc` — [4.2](#s-4-2), [4.5](#s-4-5), [4.6](#s-4-6), [4.7](#s-4-7), [5.7](#s-5-7), [7.9](#s-7-9), [8.5](#s-8-5), [8.11](#s-8-11), [10.5](#s-10-5), [13.3](#s-13-3), [16.2](#s-16-2)
+- `kill`, `killproc` — [4.2](#s-4-2), [4.5](#s-4-5), [4.6](#s-4-6), [4.7](#s-4-7), [5.7](#s-5-7), [7.9](#s-7-9), [8.5](#s-8-5), [8.12](#s-8-12), [10.5](#s-10-5), [13.3](#s-13-3), [16.2](#s-16-2)
 - `kmalloc()` — [P.4](#s-p-4), [3.2](#s-3-2), [7.3](#s-7-3), [7.5](#s-7-5), [7.8](#s-7-8), [8.9](#s-8-9), [14.1](#s-14-1), [14.5](#s-14-5), [A.3](#s-a-3)
-- `kmutex_t`, `kmutex_lock()` — [8.5](#s-8-5), [8.11](#s-8-11), [8.12](#s-8-12), [8.13](#s-8-13), [10.4](#s-10-4), [12.6](#s-12-6), [15.4](#s-15-4), [16.2](#s-16-2), [A.3](#s-a-3)
+- `kmutex_t`, `kmutex_lock()` — [8.5](#s-8-5), [8.12](#s-8-12), [8.13](#s-8-13), [8.14](#s-8-14), [10.4](#s-10-4), [12.6](#s-12-6), [15.4](#s-15-4), [16.2](#s-16-2), [A.3](#s-a-3)
 
 **L**
 
-- lock order — [8.9](#s-8-9), [8.11](#s-8-11), [15.4](#s-15-4)
+- lock order — [8.9](#s-8-9), [8.12](#s-8-12), [15.4](#s-15-4)
 - lockout victim — [3.2](#s-3-2), [3.5](#s-3-5), [12.5](#s-12-5)
 - lost wake-up — [8.5](#s-8-5), [15.4](#s-15-4)
 - lwIP — [15.1](#s-15-1)
@@ -1997,7 +2005,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - memory protection unit (MPU) — [2.3](#s-2-3), [16.2](#s-16-2)
 - message queue (`mqueue_t`) — [P.2](#s-p-2), [8.5](#s-8-5), [9.1](#s-9-1), [9.2](#s-9-2), [9.3](#s-9-3), [10.3](#s-10-3), [10.4](#s-10-4), [14.2](#s-14-2), [14.6](#s-14-6)
 - multicore lockout — [3.2](#s-3-2), [3.5](#s-3-5), [12.5](#s-12-5)
-- mutex — [8.5](#s-8-5), [8.8](#s-8-8), [8.11](#s-8-11), [11.3](#s-11-3), [12.6](#s-12-6), [15.4](#s-15-4)
+- mutex — [8.5](#s-8-5), [8.8](#s-8-8), [8.11](#s-8-11), [8.12](#s-8-12), [11.3](#s-11-3), [12.6](#s-12-6), [15.4](#s-15-4)
 - mutual exclusion — [8.1](#s-8-1), [8.9](#s-8-9)
 
 **P**
@@ -2005,14 +2013,14 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - PCB (process control block) — [4.2](#s-4-2), [6.1](#s-6-1), [7.3](#s-7-3), [7.7](#s-7-7), [8.4](#s-8-4), [14.2](#s-14-2)
 - PendSV — [5.5](#s-5-5), [5.7](#s-5-7), [6.1](#s-6-1), [8.2](#s-8-2), [A.3](#s-a-3)
 - `pi` app — [1.6](#s-1-6), [2.5](#s-2-5), [5.7](#s-5-7), [5.8](#s-5-8), [6.3](#s-6-3), [6.5](#s-6-5)
-- Pico SDK — [1.2](#s-1-2), [2.4](#s-2-4), [7.3](#s-7-3), [10.4](#s-10-4), [14.1](#s-14-1)
+- Pico SDK — [1.2](#s-1-2), [2.4](#s-2-4), [7.3](#s-7-3), [8.11](#s-8-11), [10.4](#s-10-4), [14.1](#s-14-1)
 - picoOS API — [10.4](#s-10-4), [14.1](#s-14-1), [14.6](#s-14-6), [A.3](#s-a-3)
 - PID ranges — [4.2](#s-4-2), [13.4](#s-13-4)
 - power loss — [12.7](#s-12-7), [12.9](#s-12-9)
-- preemption — [5](#ch-5), [5.1](#s-5-1), [5.7](#s-5-7), [8.4](#s-8-4), [8.9](#s-8-9), [12.5](#s-12-5)
+- preemption — [5](#ch-5), [5.1](#s-5-1), [5.7](#s-5-7), [8.4](#s-8-4), [8.9](#s-8-9), [8.11](#s-8-11), [12.5](#s-12-5)
 - `prim_pool` (stripe pool) — [8.8](#s-8-8), [8.9](#s-8-9)
 - priorities — [5](#ch-5), [5.2](#s-5-2), [5.3](#s-5-3), [8.10](#s-8-10), [14.3](#s-14-3)
-- priority inheritance — [8.10](#s-8-10), [8.13](#s-8-13), [16.2](#s-16-2)
+- priority inheritance — [8.10](#s-8-10), [8.14](#s-8-14), [16.2](#s-16-2)
 - priority inversion — [8.10](#s-8-10)
 - process — [2.3](#s-2-3), [2.6](#s-2-6), [4](#ch-4), [4.2](#s-4-2)
 - producer and consumer demo — [2.4](#s-2-4), [2.5](#s-2-5), [2.7](#s-2-7), [7.9](#s-7-9), [8.6](#s-8-6), [9.1](#s-9-1), [9.2](#s-9-2), [9.4](#s-9-4), [14.3](#s-14-3)
@@ -2020,7 +2028,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 **R**
 
-- race condition — [8](#ch-8), [8.1](#s-8-1), [8.11](#s-8-11), [15.5](#s-15-5)
+- race condition — [8](#ch-8), [8.1](#s-8-1), [8.12](#s-8-12), [15.5](#s-15-5)
 - ready queues — [4.1](#s-4-1), [4.5](#s-4-5), [5.2](#s-5-2), [5.6](#s-5-6), [6](#ch-6), [6.1](#s-6-1), [6.4](#s-6-4), [8.4](#s-8-4), [8.5](#s-8-5), [16.2](#s-16-2)
 - reaping — [4.5](#s-4-5)
 - ring buffer — [5.7](#s-5-7), [9.1](#s-9-1)
@@ -2033,13 +2041,13 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 - `scanbuf.c` — [15.3](#s-15-3)
 - scantest — [2.5](#s-2-5), [15.5](#s-15-5), [15.6](#s-15-6)
-- `sched_lock` — [6.4](#s-6-4), [8.4](#s-8-4), [8.9](#s-8-9), [8.11](#s-8-11)
-- `sched_next_thread()` — [5.3](#s-5-3), [5.5](#s-5-5), [6.1](#s-6-1), [8.11](#s-8-11), [A.3](#s-a-3)
+- `sched_lock` — [6.4](#s-6-4), [8.4](#s-8-4), [8.9](#s-8-9), [8.12](#s-8-12)
+- `sched_next_thread()` — [5.3](#s-5-3), [5.5](#s-5-5), [6.1](#s-6-1), [8.12](#s-8-12), [A.3](#s-a-3)
 - `sched_start()` — [3](#ch-3), [3.2](#s-3-2), [3.4](#s-3-4)
 - `sched_yield()` — [5.5](#s-5-5), [8.5](#s-8-5)
-- semaphore — [4.5](#s-4-5), [5.7](#s-5-7), [8.5](#s-8-5), [8.6](#s-8-6), [8.7](#s-8-7), [8.13](#s-8-13), [9.2](#s-9-2), [9.5](#s-9-5)
+- semaphore — [4.5](#s-4-5), [5.7](#s-5-7), [8.5](#s-8-5), [8.6](#s-8-6), [8.7](#s-8-7), [8.14](#s-8-14), [9.2](#s-9-2), [9.5](#s-9-5)
 - shell — [13](#ch-13), [13.1](#s-13-1), [13.2](#s-13-2), [13.3](#s-13-3), [13.4](#s-13-4)
-- `shell_print()` — [2.4](#s-2-4), [14.1](#s-14-1), [14.2](#s-14-2)
+- `shell_print()` — [2.4](#s-2-4), [8.11](#s-8-11), [14.1](#s-14-1), [14.2](#s-14-2)
 - `shell_register_cmd()` — [13.2](#s-13-2)
 - SIO block — [7.1](#s-7-1), [8.3](#s-8-3)
 - slab allocator — [7.7](#s-7-7), [16.2](#s-16-2)
@@ -2051,7 +2059,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - stack — [3.3](#s-3-3), [4.4](#s-4-4), [7.4](#s-7-4)
 - stack overflow — [4.4](#s-4-4), [7.4](#s-7-4), [14.5](#s-14-5)
 - `stacks` command — [4.4](#s-4-4), [13.3](#s-13-3), [14.3](#s-14-3)
-- starvation — [5.3](#s-5-3), [13.1](#s-13-1), [14.1](#s-14-1)
+- starvation — [5.3](#s-5-3), [8.11](#s-8-11), [13.1](#s-13-1), [14.1](#s-14-1)
 - superblock — [12.2](#s-12-2), [12.3](#s-12-3), [12.4](#s-12-4), [12.7](#s-12-7), [12.9](#s-12-9), [16.2](#s-16-2)
 - `svc` instruction — [10.1](#s-10-1), [10.3](#s-10-3), [10.6](#s-10-6), [16.2](#s-16-2)
 - `syscall_dispatch()` — [10](#ch-10), [10.2](#s-10-2), [10.3](#s-10-3)

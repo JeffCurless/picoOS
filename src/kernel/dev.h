@@ -15,6 +15,7 @@
 #ifndef KERNEL_DEV_H
 #define KERNEL_DEV_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /* -------------------------------------------------------------------------
@@ -105,10 +106,28 @@ int       dev_write(dev_id_t id, const uint8_t *buf, uint32_t len);
 int       dev_ioctl(dev_id_t id, uint32_t cmd, void *arg);
 void      dev_close(dev_id_t id);
 
+/* dev_console_lock / dev_console_unlock — take turns on the console.
+ *
+ * Every thread that calls the SDK's stdio (printf, putchar_raw, stdio_flush,
+ * ...) must hold this lock; shell_print(), /dev/console and dev_console_poll()
+ * do it for you.  The SDK's own locks belong to a core, not a thread, so on
+ * their own they lose output when a thread is preempted while printing (#44).
+ *
+ * dev_console_lock() sleeps until it is the caller's turn, for at most
+ * CONSOLE_WAIT_MS.  It returns false without the lock if that runs out, or at
+ * once where it cannot sleep: before the scheduler starts, in an interrupt, or
+ * with interrupts off.  Print anyway then, and pass the result to
+ * dev_console_unlock().  Not recursive. */
+#define CONSOLE_WAIT_MS  1000u
+bool      dev_console_lock(void);
+void      dev_console_unlock(bool locked);
+
 /* dev_console_poll — service the USB stack (TinyUSB) from a thread, on
  * either core.  Use this, never tud_task() directly: it runs tud_task()
  * under the SDK's stdio_usb mutex, the lock the SDK's own USB IRQ and
- * printf take, so TinyUSB is never entered from both cores at once. */
+ * printf take, so TinyUSB is never entered from both cores at once.  It never
+ * blocks (the idle thread calls it): if a thread is using the console, it does
+ * nothing, and the next call tries again. */
 void      dev_console_poll(void);
 
 #endif /* KERNEL_DEV_H */

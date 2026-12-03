@@ -329,7 +329,7 @@ int wifi_connect(const char *ssid, const char *password)
 
         if (status == CYW43_LINK_UP) break;   /* connected — exit retry loop */
 
-        printf("[wifi] connect attempt %d failed (status %d)%s\r\n",
+        shell_print("[wifi] connect attempt %d failed (status %d)%s\r\n",
                attempt, status, attempt < 3 ? " — retrying..." : "");
 
         /* Leave the network before re-joining to reset chip state. */

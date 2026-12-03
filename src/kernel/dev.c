@@ -13,7 +13,9 @@
  */
 
 #include "dev.h"
-#include "sched.h"   /* tick_count */
+#include "sched.h"   /* tick_count, sched_sleep */
+#include "sync.h"    /* kmutex_t */
+#include "task.h"    /* CURRENT_TCB */
 #include "arch.h"
 #ifdef PICOOS_DISPLAY_ENABLE
 #include "../drivers/display.h"
@@ -33,6 +35,56 @@
  * pico_enable_stdio_usb() is set in CMakeLists.txt.
  * ========================================================================= */
 
+/* The console lock (see dev.h).
+ *
+ * A thread that finds the lock taken polls it once per tick instead of
+ * blocking in kmutex_lock().  That gives the wait a limit.  Without one, a low
+ * thread that busy ones starve while it prints would hold up every other thread
+ * that prints, for as long as they run.  (USB itself still stops until then,
+ * because the starved thread has the SDK's USB lock too: #45.)
+ *
+ * s_wait_tick is when a waiter last polled.  While that is recent, a thread
+ * that has not waited yet lets the waiters go first.  Otherwise one that
+ * prints in a loop would take the lock again before they next looked.  It is a
+ * time, not a count, so a waiter that is killed leaves nothing to undo. */
+#define CONSOLE_POLITE_TICKS  3u
+
+static kmutex_t          s_console;
+static volatile uint32_t s_wait_tick;
+
+static bool console_trylock(void)
+{
+    return tick_count - s_wait_tick >= CONSOLE_POLITE_TICKS &&
+           kmutex_trylock(&s_console);
+}
+
+bool dev_console_lock(void)
+{
+    if (CURRENT_TCB == NULL || __get_IPSR() != 0u || __get_PRIMASK() != 0u) {
+        return false;                /* cannot sleep here */
+    }
+    if (console_trylock()) {
+        return true;
+    }
+    uint32_t start = tick_count;
+    do {
+        s_wait_tick = tick_count;
+        sched_sleep(1);
+        if (kmutex_trylock(&s_console)) {
+            s_wait_tick = tick_count - CONSOLE_POLITE_TICKS;   /* others set it again */
+            return true;
+        }
+    } while (tick_count - start < CONSOLE_WAIT_MS);
+    return false;
+}
+
+void dev_console_unlock(bool locked)
+{
+    if (locked) {
+        kmutex_unlock(&s_console);
+    }
+}
+
 /* console_open — open the console device.
  * The USB CDC port is always available after stdio_usb_init(); no setup
  * is needed here. */
@@ -49,6 +101,9 @@ static int console_read(uint8_t *buf, uint32_t len)
     if (buf == NULL || len == 0u) {
         return -1;
     }
+    /* Only USB input takes an SDK lock.  Without any, leave the console to the
+     * threads that print: the shell polls here every millisecond. */
+    bool     locked   = tud_cdc_available() != 0u && dev_console_lock();
     uint32_t received = 0u;
     while (received < len) {
         int ch = getchar_timeout_us(0u);   /* non-blocking */
@@ -57,6 +112,7 @@ static int console_read(uint8_t *buf, uint32_t len)
         }
         buf[received++] = (uint8_t)ch;
     }
+    dev_console_unlock(locked);
     return (int)received;
 }
 
@@ -68,9 +124,11 @@ static int console_write(const uint8_t *buf, uint32_t len)
     if (buf == NULL || len == 0u) {
         return -1;
     }
+    bool locked = dev_console_lock();
     for (uint32_t i = 0u; i < len; i++) {
         putchar_raw((int)buf[i]);
     }
+    dev_console_unlock(locked);
     return (int)len;
 }
 
@@ -87,13 +145,13 @@ static int console_ioctl(uint32_t cmd, void *arg)
 /* dev_console_poll — see dev.h.  stdio_flush() is the SDK's public way to
  * run tud_task() under stdio_usb_mutex.  The event check comes first so a
  * low-priority caller (the idle thread) takes the mutex only when there is
- * USB work.  The mutex's owner is a core, not a thread.  While a preempted
- * thread holds it, output from that core is dropped at once, and output from
- * the other core waits up to PICO_STDIO_DEADLOCK_TIMEOUT_MS (#44). */
+ * USB work.  Whoever holds the console lock runs tud_task() itself when it
+ * prints, so skipping the poll then is harmless. */
 void dev_console_poll(void)
 {
-    if (tud_task_event_ready()) {
+    if (tud_task_event_ready() && console_trylock()) {
         stdio_flush();
+        kmutex_unlock(&s_console);
     }
 }
 
@@ -377,12 +435,13 @@ static device_t devices[DEV_COUNT] = {
 
 /* dev_init — initialise the device layer.
  *
- * The device table is statically initialised at compile time so no runtime
- * work is strictly necessary.  This function exists as an explicit hook in
- * the boot sequence so that future phases can register dynamic devices
+ * The device table is statically initialised at compile time; only the console
+ * lock needs setting up.  This function is also a hook in the boot sequence, so
+ * that future phases can register dynamic devices
  * (e.g. I2C, SPI peripherals) here without changing main.c. */
 void dev_init(void)
 {
+    kmutex_init(&s_console);
 #ifdef PICOOS_DISPLAY_ENABLE
     display_shell_register();   /* register 'display' shell command (no-op if PICOOS_DISPLAY_SHELL unset) */
     dev_open(DEV_DISPLAY);      /* eager init — hardware ready before scheduler starts, splash fires here */

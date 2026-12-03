@@ -163,6 +163,25 @@ static void test_mutex_relock_after_unlock(void)
     END_TEST();
 }
 
+static void test_mutex_trylock(void)
+{
+    BEGIN_TEST(mutex_trylock);
+    kmutex_t m;
+    kmutex_init(&m);
+    uint32_t depth = CURRENT_TCB->mutex_depth;
+    CHECK(kmutex_trylock(&m), "a free mutex is taken");
+    CHECK(m.owner_tid == (int32_t)CURRENT_TCB->tid, "the caller owns it");
+    CHECK(CURRENT_TCB->mutex_depth == depth + 1u, "a kill waits for it");
+    CHECK(!kmutex_trylock(&m), "a held mutex is refused");
+    CHECK(CURRENT_TCB->mutex_depth == depth + 1u, "a refusal is not counted");
+    CHECK(m.waiters == NULL, "and does not wait");
+    kmutex_unlock(&m);
+    CHECK(CURRENT_TCB->mutex_depth == depth, "unlock balances the count");
+    CHECK(kmutex_trylock(&m), "it can be taken again");
+    kmutex_unlock(&m);
+    END_TEST();
+}
+
 /* A kill waits while the thread holds a kmutex (#26): mutex_depth counts
  * held mutexes, and the last unlock reaches sched_kill_point(). */
 static void test_mutex_depth_and_kill_point(void)
@@ -856,6 +875,7 @@ int main(void)
     test_mutex_lock_when_free();
     test_mutex_unlock();
     test_mutex_relock_after_unlock();
+    test_mutex_trylock();
     test_mutex_depth_and_kill_point();
     test_mutex_unlock_by_non_owner_keeps_depth();
 

@@ -28,9 +28,11 @@
  */
 
 #include "mock_flash.h"
+#include "../../src/shell/shell.h"   /* shell_print */
 #include "arch.h"   /* HOST_TEST prototypes for flash_range_erase/program */
 #include "fs.h"     /* FS_FLASH_OFFSET, FS_BLOCK_SIZE, FS_MAX_FILES */
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -100,4 +102,13 @@ void flash_range_program(uint32_t offset, const uint8_t *data, size_t count)
     for (size_t i = 0; i < count; i++) {
         dst[i] &= data[i];
     }
+}
+
+/* fs.c reports through shell_print(); shell.c is not part of this test. */
+void shell_print(const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    vprintf(fmt, args);
+    va_end(args);
 }

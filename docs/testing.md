@@ -102,7 +102,7 @@ The mock also provides `lock_deadlock_panic()`, which instead of halting capture
 | `spinlock_irq_acquire_release_round_trip` | IRQ-save variant sets and clears `lock` correctly |
 | `spinlock_reacquire_after_release` | `acquire → release → acquire` succeeds |
 
-#### Mutex (6 tests)
+#### Mutex (7 tests)
 
 | Test | What it verifies |
 |---|---|
@@ -110,6 +110,7 @@ The mock also provides `lock_deadlock_panic()`, which instead of halting capture
 | `mutex_lock_when_free` | Lock a free mutex; `owner_tid` becomes `current_tcb->tid`; `count == 1` |
 | `mutex_unlock_clears_owner` | Unlock after lock; `owner_tid == -1`, `count == 0` |
 | `mutex_relock_after_unlock` | Lock → unlock → lock again sets `owner_tid` again |
+| `mutex_trylock` | Takes a free mutex, refuses a held one without waiting, and counts in `mutex_depth` like a lock |
 | `mutex_depth_and_kill_point` | `mutex_depth` counts held mutexes (1, 2, 1, 0); only the last unlock reaches `sched_kill_point()` |
 | `mutex_unlock_by_non_owner_keeps_depth` | An unlock by a thread that is not the owner leaves its `mutex_depth` alone and is no kill point |
 

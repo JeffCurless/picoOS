@@ -473,6 +473,25 @@ void kmutex_lock(kmutex_t *m)
     }
 }
 
+bool kmutex_trylock(kmutex_t *m)
+{
+    tcb_t   *self     = CURRENT_TCB;
+    uint32_t irq_save = spinlock_irq_acquire(&m->spin);
+    bool     got      = (m->owner_tid == -1);
+    if (got) {
+        m->owner_tid = (int32_t)self->tid;
+        m->count     = 1u;
+        self->mutex_depth++;          /* a kill now waits for unlock */
+#ifdef PICOOS_LOCK_DEBUG
+        m->acq_file    = "(trylock)";
+        m->acq_line    = 0;
+        m->acq_time_us = time_us_64();
+#endif
+    }
+    spinlock_irq_release(&m->spin, irq_save);
+    return got;
+}
+
 /* kmutex_unlock also ends a deferred kill.  sched_kill() does not free a
  * thread that holds a kmutex — that would leave the mutex locked for good —
  * it sets kill_pending instead.  So when the owner drops its last mutex,

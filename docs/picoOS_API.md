@@ -401,6 +401,10 @@ kmutex_init(&m);
 kmutex_lock(&m);   // blocks if already held
 // critical section
 kmutex_unlock(&m);
+
+if (kmutex_trylock(&m)) {   // never blocks; false = already held
+    kmutex_unlock(&m);
+}
 ```
 
 Blocked threads are woken in FIFO order, but a woken thread re-checks the lock, so a
@@ -1139,6 +1143,12 @@ shell_print("value = %u\r\n", (unsigned)val);   // printf-style; format-checked 
 shell_println("done");                 // print string + CRLF
 ```
 
+Any thread may print at any time.  Threads take turns, one call at a time, so the text of
+one call is never mixed with another's, but a line built from several calls can be split.
+A thread that finds the console busy sleeps until its turn, for at most 1 s
+(`CONSOLE_WAIT_MS`).  Use these functions, not `printf`: `printf` does not take turns, and
+its output is lost if another thread was preempted while printing.
+
 ### Launching Apps at Boot (`config.txt`)
 
 The shell reads `config.txt` from the filesystem once, when it starts:
@@ -1228,7 +1238,7 @@ Set via `CURRENT_TCB->affinity = THREAD_AFFINITY_C1;` (etc.) at thread start.
 | Type | Init | Blocking operations | Non-blocking |
 |------|------|---------------------|--------------|
 | `spinlock_t` | `spinlock_init(&s)` | `spinlock_irq_acquire/release`, `spinlock_acquire/release` | — |
-| `kmutex_t` | `kmutex_init(&m)` | `kmutex_lock(&m)`, `kmutex_unlock(&m)` | — |
+| `kmutex_t` | `kmutex_init(&m)` | `kmutex_lock(&m)`, `kmutex_unlock(&m)` | `kmutex_trylock(&m)` |
 | `ksemaphore_t` | `ksemaphore_init(&s, n)` | `ksemaphore_wait(&s)`, `ksemaphore_signal(&s)` | — |
 | `event_flags_t` | `event_flags_init(&e)` | `event_flags_set/clear/wait` | — |
 | `mqueue_t` | `mqueue_init(&q, size)` | `mqueue_send(&q, &msg)`, `mqueue_recv(&q, &buf)` | `mqueue_try_send`, `mqueue_try_recv` |

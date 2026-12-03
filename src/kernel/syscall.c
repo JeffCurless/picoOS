@@ -17,6 +17,7 @@
 #include "sched.h"
 #include "sync.h"
 #include "vfs.h"
+#include "../shell/shell.h"   /* shell_print */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -268,14 +269,14 @@ int32_t syscall_dispatch(uint32_t num,
      * SYS_PS — print a summary of all processes (to stdout / USB console).
      * ------------------------------------------------------------------ */
     case SYS_PS: {
-        printf("PID  NAME             THREADS  ALIVE\n");
-        printf("---  ---------------  -------  -----\n");
+        shell_print("PID  NAME             THREADS  ALIVE\n");
+        shell_print("---  ---------------  -------  -----\n");
         for (int i = 0; i < MAX_PROCESSES; i++) {
             pcb_t *p = task_get_process_slot(i);
             if (p == NULL) {
                 continue;
             }
-            printf("%-4u %-16s %-8u %s\n",
+            shell_print("%-4u %-16s %-8u %s\n",
                    (unsigned)p->pid, p->name, (unsigned)p->thread_count,
                    p->alive ? "yes" : "no");
         }

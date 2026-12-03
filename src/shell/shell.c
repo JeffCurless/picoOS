@@ -56,13 +56,15 @@ void shell_print(const char *fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
+    bool locked = dev_console_lock();
     vprintf(fmt, args);
+    dev_console_unlock(locked);
     va_end(args);
 }
 
 void shell_println(const char *s)
 {
-    printf("%s\r\n", s);
+    shell_print("%s\r\n", s);
 }
 
 /* -------------------------------------------------------------------------
@@ -564,7 +566,6 @@ static int cmd_reboot(int argc, char **argv)
     (void)argc;
     (void)argv;
     shell_println("Rebooting...");
-    stdio_flush();
     watchdog_reboot(0u, 0u, 0u);
     /* Not reached. */
     for (;;) {}
@@ -577,7 +578,6 @@ static int cmd_update(int argc, char **argv)
     (void)argc;
     (void)argv;
     shell_println("Rebooting into USB BOOTSEL mode...");
-    stdio_flush();
     reset_usb_boot(0u, 0u);
     /* Not reached. */
     for (;;) {}
@@ -894,7 +894,7 @@ static void btn_monitor_thread(void *arg)
                 }
             }
             if (running) {
-                printf("[shell] btn: '%s' already running\r\n",
+                shell_print("[shell] btn: '%s' already running\r\n",
                        btn_bindings[i].appname);
                 continue;
             }
@@ -906,7 +906,7 @@ static void btn_monitor_thread(void *arg)
                 pcb_t *proc = task_create_process(btn_bindings[i].appname,
                                                    task_alloc_pid(PID_RANGE_BUTTON));
                 if (!proc) {
-                    printf("[shell] btn: process pool full\r\n");
+                    shell_print("[shell] btn: process pool full\r\n");
                     break;
                 }
                 tcb_t *t = task_create_thread(proc, btn_bindings[i].appname,
@@ -914,11 +914,11 @@ static void btn_monitor_thread(void *arg)
                                               app_table[j].priority,
                                               app_stack_size(&app_table[j]));
                 if (!t) {
-                    printf("[shell] btn: thread pool full\r\n");
+                    shell_print("[shell] btn: thread pool full\r\n");
                     task_free_process(proc);
                     break;
                 }
-                printf("[shell] btn: started '%s' PID %u TID %u\r\n",
+                shell_print("[shell] btn: started '%s' PID %u TID %u\r\n",
                        btn_bindings[i].appname, (unsigned)proc->pid, (unsigned)t->tid);
                 break;
             }
@@ -1020,7 +1020,7 @@ static void shell_autorun_init(void)
         pcb_t *proc = task_create_process(appname,
                                           task_alloc_pid(PID_RANGE_AUTORUN));
         if (!proc) {
-            printf("[shell] autorun: process pool full\r\n");
+            shell_print("[shell] autorun: process pool full\r\n");
             return;
         }
         tcb_t *t = task_create_thread(proc, appname,
@@ -1028,16 +1028,16 @@ static void shell_autorun_init(void)
                                       app_table[i].priority,
                                       app_stack_size(&app_table[i]));
         if (!t) {
-            printf("[shell] autorun: thread pool full\r\n");
+            shell_print("[shell] autorun: thread pool full\r\n");
             task_free_process(proc);
             return;
         }
-        printf("[shell] autorun: started '%s' PID %u TID %u\r\n",
+        shell_print("[shell] autorun: started '%s' PID %u TID %u\r\n",
                appname, (unsigned)proc->pid, (unsigned)t->tid);
         return;
     }
 
-    printf("[shell] autorun: app '%s' not found\r\n", appname);
+    shell_print("[shell] autorun: app '%s' not found\r\n", appname);
 }
 
 /* =========================================================================
@@ -1107,11 +1107,24 @@ static int tokenise(char *line, char **argv, int max_argc)
     return argc;
 }
 
+/* shell_getchar — the next input character, or PICO_ERROR_TIMEOUT. */
+static int shell_getchar(void)
+{
+    uint8_t c;
+    return dev_read(DEV_CONSOLE, &c, 1u) == 1 ? (int)c : PICO_ERROR_TIMEOUT;
+}
+
+static void shell_echo(int ch)
+{
+    uint8_t c = (uint8_t)ch;
+    dev_write(DEV_CONSOLE, &c, 1u);
+}
+
 /* =========================================================================
  * shell_readline — read one line from the USB console.
  *
  * Shares the same character-by-character approach as shell_run: non-blocking
- * getchar_timeout_us(0) with a 1 ms sleep between polls so other threads
+ * shell_getchar() with a 1 ms sleep between polls so other threads
  * stay alive.  Handles backspace and echoes printable characters.
  * Returns the number of characters in the line (not the NUL terminator).
  * ========================================================================= */
@@ -1121,7 +1134,7 @@ int shell_readline(char *buf, uint32_t size)
     for (;;) {
         int ch = PICO_ERROR_TIMEOUT;
         while (ch == PICO_ERROR_TIMEOUT) {
-            ch = getchar_timeout_us(0);
+            ch = shell_getchar();
             if (ch == PICO_ERROR_TIMEOUT) {
                 /* Explicitly service the USB stack so tud_cdc_available()
                  * is updated before the next poll.  The SDK's background
@@ -1142,7 +1155,7 @@ int shell_readline(char *buf, uint32_t size)
             shell_print("\b \b");
         } else if (ch >= 0x20 && ch < 0x7F && len < size - 1u) {
             buf[len++] = (char)ch;
-            putchar_raw(ch);
+            shell_echo(ch);
         }
     }
     buf[len] = '\0';
@@ -1184,7 +1197,7 @@ void shell_run(void)
              * to run.  getchar() busy-polls and would starve them. */
             int ch = PICO_ERROR_TIMEOUT;
             while (ch == PICO_ERROR_TIMEOUT) {
-                ch = getchar_timeout_us(0);
+                ch = shell_getchar();
                 if (ch == PICO_ERROR_TIMEOUT) {
                     dev_console_poll();
                     sys_sleep(1);
@@ -1203,7 +1216,7 @@ void shell_run(void)
             } else if (ch >= 0x20 && ch < 0x7F && line_len < SHELL_LINE_MAX - 1u) {
                 /* Printable character. */
                 line[line_len++] = (char)ch;
-                putchar_raw(ch);   /* local echo */
+                shell_echo(ch);
             }
             /* Ignore all other control characters. */
         }

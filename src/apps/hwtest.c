@@ -37,6 +37,7 @@
  *   run hwtest wake            self-checking: a woken thread preempts lower ones at once (#41)
  *   run hwtest current         self-checking: CURRENT_TCB while changing core (#42)
  *   run hwtest flash-wake      self-checking: core 1 runs again before a woken thread (#43)
+ *   run hwtest print           host-checked: three threads print at once (#44)
  *   run hwtest holdmutex       holder: lock a mutex for HOLD_MS, then unlock
  *   run hwtest holdfile        holder: keep hwt_hold.txt open for writing, forever
  *   run hwtest leakfile        holder: write hwt_leak.txt and exit without closing
@@ -684,6 +685,41 @@ static void mode_flash_wake(void)
 }
 
 /* =========================================================================
+ * print — output is not lost when a thread is preempted while printing (#44).
+ * Three threads print numbered lines at once: L (low) and H (high, waking at
+ * every tick) on core 0, O (low) on core 1.  The host checks that every line
+ * arrived whole, because the board cannot tell what the SDK dropped.
+ * ========================================================================= */
+#define PR_LINES  300u
+
+static volatile uint32_t pr_done[3];
+
+static void pr_printer(void *arg)
+{
+    int who = (int)(intptr_t)arg;
+    for (uint32_t i = 0u; i < PR_LINES; i++) {
+        if (who == 1) { sys_sleep(1); }
+        shell_print("[prt] %c%03u abcdefghijklmnopqrstuvwxyz0123456789 end\r\n",
+                    "LHO"[who], (unsigned)i);
+    }
+    pr_done[who] = 1u;
+}
+
+static void mode_print(void)
+{
+    pr_done[0] = pr_done[1] = pr_done[2] = 0u;
+    wk_start("hwt-prt-l", pr_printer, 0, 6u, THREAD_AFFINITY_C0);
+    wk_start("hwt-prt-h", pr_printer, 1, 1u, THREAD_AFFINITY_C0);
+    wk_start("hwt-prt-o", pr_printer, 2, 6u, THREAD_AFFINITY_C1);
+    for (uint32_t t = 0u; t < 60000u && pr_done[0] + pr_done[1] + pr_done[2] < 3u; t += 10u) {
+        sys_sleep(10);
+    }
+    sys_sleep(100);
+    shell_print("[hwtest] print: %u of 3 threads done, %u lines each\r\n",
+                (unsigned)(pr_done[0] + pr_done[1] + pr_done[2]), PR_LINES);
+}
+
+/* =========================================================================
  * Holder modes — the host acts while these hold a state
  * ========================================================================= */
 static void mode_holdmutex(void)
@@ -746,6 +782,7 @@ static const hwtest_mode_t modes[] = {
     { "wake",       mode_wake,       true,  "a woken thread preempts lower ones at once (#41)" },
     { "current",    mode_current,    true,  "CURRENT_TCB is right while a thread changes core (#42)" },
     { "flash-wake", mode_flash_wake, true,  "core 1 runs again before a woken thread does (#43)" },
+    { "print",      mode_print,      false, "three threads print at once, the host checks (#44)" },
     { "holdmutex",  mode_holdmutex,  false, "hold a mutex for 3 s" },
     { "holdfile",   mode_holdfile,   false, "keep hwt_hold.txt open for writing" },
     { "leakfile",   mode_leakfile,   false, "exit with hwt_leak.txt still open" },

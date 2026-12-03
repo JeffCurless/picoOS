@@ -189,6 +189,23 @@ Raising `wifi-poll` to priority 2 to avoid that starvation was tried and backed 
 
 Found in picoCluster (picoOS 0.4.8), where several threads (the cluster daemon, an app sending requests, `wifi-poll`) used the network at once. After a few minutes under load the chip stopped acknowledging sends, and the next send never returned.
 
+## The console (`dev_console_lock`)
+
+The SDK's USB lock (`stdio_usb_mutex`) and print lock also belong to a **core**. When a thread is preempted while printing, a thread that prints on the same core looks like the owner taking the lock twice, so the SDK drops its text at once. One on the other core waits up to 1 s, then drops it. On a Pico W a thread that woke at every tick lost 1 to 27 of 300 lines this way, and in one run USB output stopped altogether (#44).
+
+`dev_console_lock()` / `dev_console_unlock()` (`kernel/dev.c`) put a kmutex, `s_console`, in front of the SDK's locks. `shell_print()`, `/dev/console` and `dev_console_poll()` take it.
+
+| Rule | Why |
+| --- | --- |
+| Threads print with `shell_print()` or `/dev/console`, never plain `printf()` | `printf()` skips the lock |
+| `printf()` is for boot code and panics | They cannot sleep. `dev_console_lock()` also returns `false` at once before the scheduler starts, in an interrupt, or with IRQs off |
+| Waiters poll with `kmutex_trylock()` once per tick, for at most `CONSOLE_WAIT_MS` | `kmutex_lock()` has no time limit, and a starved holder would hold up every thread that prints |
+| A thread that has not waited lets recent waiters go first (`s_wait_tick`) | Otherwise a thread that prints in a loop takes the lock again before they look |
+| `dev_console_poll()` only tries the lock | The idle thread calls it and must never block |
+| It is a leaf: nothing else is locked while it is held | So a thread may print while it holds another kmutex, such as `fs_mutex` |
+
+There is no priority inheritance, so a starved holder still stops USB (#45).
+
 ## Continuous scan buffers (WiFi and BT)
 
 `wifi_scan_start()` and `bt_scan_start()` hand scan windows to an app through a triple buffer (`src/kernel/scanbuf.[ch]`): three lists take turns as *fill* (written by the CYW43 async-context IRQ), *ready* (the newest finished window) and *held* (owned by the app until its next `*_scan_wait()`). Roles move and no data is copied.

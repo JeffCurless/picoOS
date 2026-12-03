@@ -148,8 +148,8 @@ offending thread rather than crashing the kernel.
 
 ## 7. Synchronous console I/O
 
-**Current behavior**: The shell polls `getchar_timeout_us(0)` (sleeping 1 ms
-between polls) and writes with `printf`/`vprintf` (`shell_print`) directly,
+**Current behavior**: The shell polls `/dev/console` (sleeping 1 ms between
+polls) and `shell_print()` calls `vprintf` directly under the console lock,
 blocking the calling thread for the entire duration of each USB CDC transaction.
 During a long print the shell thread cannot accept new input or service
 commands from other sources.

@@ -107,6 +107,8 @@ static inline uint32_t __get_CONTROL(void)           { return 0; }
 static inline void     __set_CONTROL(uint32_t v)     { (void)v; }
 static inline void     __set_PSP(uint32_t v)         { (void)v; }
 static inline uint32_t __get_PSP(void)               { return 0; }
+static inline uint32_t __get_IPSR(void)              { return 0; }
+static inline uint32_t __get_PRIMASK(void)           { return 0; }
 
 /* SCB — System Control Block --------------------------------------------- */
 typedef struct {
@@ -207,6 +209,7 @@ static inline void pico_get_unique_board_id(pico_unique_board_id_t *uid)
 /* TinyUSB stub ------------------------------------------------------------ */
 static inline void tud_task(void) {}
 static inline bool tud_task_event_ready(void) { return false; }
+static inline uint32_t tud_cdc_available(void) { return 0u; }
 
 /* Pico SDK stdio helpers -------------------------------------------------- */
 static inline bool stdio_usb_connected(void) { return false; }

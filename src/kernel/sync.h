@@ -122,6 +122,7 @@ typedef struct {
 
 void kmutex_init(kmutex_t *m);
 void kmutex_lock(kmutex_t *m);
+bool kmutex_trylock(kmutex_t *m);   /* never blocks; false = already held */
 void kmutex_unlock(kmutex_t *m);
 
 /* -------------------------------------------------------------------------

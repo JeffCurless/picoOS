@@ -51,6 +51,7 @@ The tests create files named `hwt_*.txt` and delete them afterwards. A
 | `test_25_wake.py` | A woken thread preempts a lower-priority one within a tick or two, and equal threads still take turns (#41) |
 | `test_26_current.py` | `CURRENT_TCB` stays right while a thread changes core (#42) |
 | `test_27_flash_wake.py` | A thread that wakes during a flash erase does not leave core 1 halted (#43) |
+| `test_28_print.py` | No output is lost when three threads print at once (#44) |
 | `test_30_stacks.py` | Runs every app that can run unattended, then reports each thread's peak stack use and a suggested `stack_size` |
 | `../src/apps/hwtest.c` | Device side: `run hwtest <mode>` |
 
@@ -111,6 +112,7 @@ apps) handles those in two ways:
 | `flash-wake` | self-checking | writes 20 files from a low-priority thread while a high one wakes at every tick and checks that core 1 is still counting (#43) |
 | `fs-longname` | self-checking | `vfs_open` refuses a 16-char name and makes no entry under its 15-char prefix (#7) |
 | `fs-fds` | self-checking | another fd reads the committed file during a pending write; an fd left open on a deleted file fails instead of reading the next file (#31, #8) |
+| `print` | host-checked | three threads print 300 numbered lines each at once, on both cores; the host checks that each arrived whole and in order (#44) |
 | `holdmutex` | holder | holds a mutex for 3 s, then releases it |
 | `holdfile` | holder | keeps `hwt_hold.txt` open for writing, forever |
 | `leakfile` | holder | writes `hwt_leak.txt` and exits without closing it |

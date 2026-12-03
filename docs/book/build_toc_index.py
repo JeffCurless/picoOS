@@ -104,7 +104,7 @@ INDEX_TERMS = [
     ("memory protection unit (MPU)", r"\bMPU\b", None),
     ("message queue (`mqueue_t`)", r"mqueue|message queue", None),
     ("multicore lockout", r"lockout", None),
-    ("mutex", None, ["8.5", "8.8", "8.11", "11.3", "12.6", "15.4"]),
+    ("mutex", None, ["8.5", "8.8", "8.11", "8.12", "11.3", "12.6", "15.4"]),
     ("mutual exclusion", r"mutual exclusion", None),
     ("PCB (process control block)", r"\bPCB\b|pcb_t|process control block", None),
     ("PendSV", r"PendSV", None),

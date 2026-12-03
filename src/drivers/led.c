@@ -162,10 +162,10 @@ void led_close(void)
 static int cmd_led(int argc, char **argv)
 {
     if (argc < 2) {
-        printf("Usage: led on\n");
-        printf("       led off\n");
-        printf("       led RRGGBB         (hex, e.g. FF0000 = red)\n");
-        printf("       led red|green|blue|white|cyan|magenta|yellow\n");
+        shell_print("Usage: led on\n");
+        shell_print("       led off\n");
+        shell_print("       led RRGGBB         (hex, e.g. FF0000 = red)\n");
+        shell_print("       led red|green|blue|white|cyan|magenta|yellow\n");
         return -1;
     }
 
@@ -202,14 +202,14 @@ static int cmd_led(int argc, char **argv)
         char *end;
         unsigned long rgb = strtoul(argv[1], &end, 16);
         if (*end != '\0') {
-            printf("Invalid hex color: %s\n", argv[1]);
+            shell_print("Invalid hex color: %s\n", argv[1]);
             return -1;
         }
         r = (uint8_t)((rgb >> 16) & 0xFFu);
         g = (uint8_t)((rgb >>  8) & 0xFFu);
         b = (uint8_t)( rgb        & 0xFFu);
     } else {
-        printf("Unknown color: %s\n", argv[1]);
+        shell_print("Unknown color: %s\n", argv[1]);
         return -1;
     }
 
