@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------------------
 set(PICOOS_VERSION_MAJOR 0)
 set(PICOOS_VERSION_MINOR 6)
-set(PICOOS_VERSION_EDIT  3)
+set(PICOOS_VERSION_EDIT  4)
 
 message(STATUS "picoOS version        : ${PICOOS_VERSION_MAJOR}.${PICOOS_VERSION_MINOR}.${PICOOS_VERSION_EDIT}")
 
@@ -115,6 +115,9 @@ else()
     set(PICOOS_FS_FLASH_SIZE "(1u * 1024u * 1024u)")   # 1 MB (2 MB total - 1 MB firmware)
     set(PICOOS_FS_MAX_FILES  64u)
 endif()
+
+# Where the filesystem begins in flash (1 MB); the firmware must end before it.
+set(PICOOS_FS_FLASH_OFFSET 0x100000)
 
 # PICO_CYW43_SUPPORTED is set by the SDK when the selected board has a CYW43 chip.
 if(PICO_CYW43_SUPPORTED)
@@ -444,12 +447,22 @@ target_compile_definitions(picoos PRIVATE
     PICOOS_PLATFORM_STR="${PICOOS_PLATFORM_STR}"
     PICOOS_SRAM_STR="${PICOOS_SRAM_STR}"
     PICOOS_FLASH_STR="${PICOOS_FLASH_STR}"
+    FS_FLASH_OFFSET=${PICOOS_FS_FLASH_OFFSET}u
     FS_FLASH_SIZE=${PICOOS_FS_FLASH_SIZE}
     FS_MAX_FILES=${PICOOS_FS_MAX_FILES}
     HEAP_SIZE=${_picoos_heap_def}
     MAX_THREADS=${PICOOS_MAX_THREADS}
     MAX_PROCESSES=${PICOOS_MAX_PROCESSES}
 )
+
+# Fail the link if the firmware reaches the filesystem.  mem_report.py reads
+# __picoos_fs_start from the map.
+math(EXPR _picoos_fs_start "0x10000000 + ${PICOOS_FS_FLASH_OFFSET}" OUTPUT_FORMAT HEXADECIMAL)
+target_link_options(picoos PRIVATE
+    "LINKER:--defsym=__picoos_fs_start=${_picoos_fs_start}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/flash_limit.ld")
+set_property(TARGET picoos APPEND PROPERTY
+    LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/flash_limit.ld")
 
 if(PICOOS_DISPLAY_ENABLE)
     target_compile_definitions(picoos PRIVATE PICOOS_DISPLAY_ENABLE=1)

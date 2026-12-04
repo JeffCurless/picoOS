@@ -222,6 +222,7 @@ picoOS/
 ├── src/
 │   ├── CMakeLists.txt      Source-level build: feature flags, sources, output naming
 │   ├── main.c              Boot sequence, process/thread creation
+│   ├── flash_limit.ld      Fails the link if the firmware would reach the filesystem
 │   ├── btstack_config.h    Minimal BTstack configuration (scan only)
 │   ├── lwipopts.h          lwIP configuration for the CYW43 builds
 │   ├── kernel/
@@ -385,7 +386,7 @@ Connects to the Pico over USB serial:
 
 - Auto-detection of the Pico by USB VID:PID (`2E8A:000A` RP2040, `2E8A:0009` RP2350)
 - Interactive shell in raw terminal mode (local echo disabled; Pico echoes instead)
-- `--log FILE` — tee all output to a log file
+- `--log FILE` — tee all output to a log file; with `--upload`, what the board answered
 - `--upload FILE DEST` — transfer a text file using the `fs write` shell command (plain ASCII without tabs, lines up to 127 characters, 4096 bytes in all). Exit status 0 means the board stored every byte
 - `--list-ports` — list available serial ports
 
@@ -396,7 +397,7 @@ python3 tools/console.py --help
 
 ### `tools/mem_report.py`
 
-Parses the linker map produced by every build and prints an SRAM usage breakdown by subsystem.  The map file is named after the board, display variant, and version (e.g. `builds/pico/src/picoos_D-v0.3.9.elf.map`).
+Parses the linker map produced by every build and prints an SRAM usage breakdown by subsystem.  Flash is given as a share of the 1 MB before the filesystem, which is all the firmware can use; a build that needs more stops at the link.  The map file is named after the board, display variant, and version (e.g. `builds/pico/src/picoos_D-v0.3.9.elf.map`).
 
 ```bash
 python3 tools/mem_report.py builds/pico/src/picoos_D-v0.3.9.elf.map        # positional path

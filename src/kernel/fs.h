@@ -26,7 +26,9 @@
 #endif
 #define FS_NAME_MAX       16u        /* name buffer incl. NUL: names are 1-15 chars */
 #define FS_BLOCK_SIZE     4096u              /* matches flash erase sector   */
-#define FS_FLASH_OFFSET   (1024u * 1024u)   /* 1 MB into flash for FS region */
+#ifndef FS_FLASH_OFFSET
+#define FS_FLASH_OFFSET   0x100000u          /* 1 MB into flash; CMakeLists.txt sets it */
+#endif
 #ifndef FS_FLASH_SIZE
 #define FS_FLASH_SIZE     (512u * 1024u)    /* override via CMake for board-specific sizing */
 #endif

@@ -6,12 +6,15 @@ Run by ./build tests, or directly:  python3 tests/tools/test_tools.py
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import os
 import pty
 import subprocess
 import sys
 import tempfile
+import termios
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -22,6 +25,8 @@ TOOLS = Path(__file__).resolve().parents[2] / "tools"
 sys.path.insert(0, str(TOOLS))
 # tools/ is not a package, so it must be on the path before these imports.
 # pylint: disable=wrong-import-position
+import serial  # noqa: E402
+
 import console  # noqa: E402
 import mem_report  # noqa: E402
 # pylint: enable=wrong-import-position
@@ -95,6 +100,117 @@ class Terminal(unittest.TestCase):
             os.close(fd)
 
 
+class FakePort(console.TcpSerial):
+    """A port that gives the chunks one read at a time, then is lost."""
+
+    def __init__(self, *chunks: bytes):  # pylint: disable=super-init-not-called
+        self.port = "fake"
+        self.chunks = list(chunks)
+        self.sent = b""
+
+    @property
+    def in_waiting(self) -> int:
+        return 0
+
+    def read(self, size: int = 1) -> bytes:
+        if not self.chunks:
+            raise serial.SerialException("gone")
+        return self.chunks.pop(0)
+
+    def write(self, data: bytes) -> None:
+        self.sent += data
+
+
+class LostPort(FakePort):
+    """A port whose board goes away while it sends."""
+
+    def flush(self) -> None:
+        raise termios.error(5, "Input/output error")
+
+
+class Session(unittest.TestCase):
+    """console.py while it is connected, or tries to be"""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()     # pylint: disable=consider-using-with
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.tee = console.Tee(str(self.dir / "log"))
+        self.addCleanup(self.tee.close)
+
+    def _log(self) -> bytes:
+        return (self.dir / "log").read_bytes()
+
+    def _type(self, port: console.Connection, keys: bytes) -> bool:
+        r, w = os.pipe()
+        os.write(w, keys)
+        try:
+            # pylint: disable-next=protected-access
+            return console._forward_keys(r, port, threading.Event(), False)
+        finally:
+            os.close(r)
+            os.close(w)
+
+    def test_board_lost_while_sending(self) -> None:
+        self.assertFalse(self._type(LostPort(), b"x"))      # False: reconnect
+
+    def test_keys_are_sent(self) -> None:
+        port = FakePort()
+        self.assertTrue(self._type(port, b"ps\n\x03"))
+        self.assertEqual(port.sent, b"ps\r")
+
+    def test_split_character_and_log(self) -> None:
+        out = io.StringIO()
+        with redirect_stdout(out):
+            console.reader_thread(FakePort(b"a \xe2\x80", b"\x94 b"), self.tee, threading.Event())
+        self.assertEqual(out.getvalue(), "a \u2014 b")
+        self.assertEqual(self._log(), "a \u2014 b".encode())
+
+    def test_upload_is_logged(self) -> None:
+        (self.dir / "f").write_text("hi\n", encoding="utf-8")
+        answers = [f"Unknown command: 'upload{os.getpid()}-0'\r\npico> ".encode(),
+                   b"fs write f\r\n> ", b"hi\r\n> ",
+                   b".\r\nfs write: wrote 3 bytes to 'f'\r\npico> "]
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(console.upload_file(FakePort(*answers), str(self.dir / "f"),
+                                                "f", self.tee))
+        self.assertEqual(self._log(), b"".join(answers))
+
+    def test_says_why_it_cannot_connect(self) -> None:
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        timer = threading.Timer(0.5, os.close, (w,))        # ends the wait
+        out = io.StringIO()
+        with mock.patch.object(console, "REPORT_AFTER", 0.1), \
+             mock.patch.object(console, "open_port",
+                               side_effect=serial.SerialException("[Errno 113] No route")), \
+             redirect_stdout(out):
+            timer.start()
+            # pylint: disable-next=protected-access
+            console._wait_for_connection("tcp://192.168.77.1", 0, r, poll_interval=0.05)
+        self.assertEqual(out.getvalue().count("No route"), 1)
+        self.assertNotIn("in use", out.getvalue())
+
+
+@unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow is not installed")
+class MkImage(unittest.TestCase):
+    """mkimage.py"""
+
+    def test_file_names(self) -> None:
+        # A 1 x 1 image in a format that needs no library to write.
+        for name in ("caf\u00e9.ppm".encode(), b"caf\xe9.ppm"):     # UTF-8, Latin-1
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                src = os.path.join(os.fsencode(tmp), name)
+                with open(src, "wb") as f:
+                    f.write(b"P6 1 1 255\n\xff\xff\xff")
+                out = os.path.join(tmp, "o.c")
+                r = subprocess.run([sys.executable, str(TOOLS / "mkimage.py"), src, out,
+                                    "--width", "2", "--height", "1"],
+                                   capture_output=True, timeout=60, check=False)
+                self.assertEqual(r.returncode, 0, r.stderr.decode(errors="replace"))
+                self.assertIn("0xFF, 0x00", Path(out).read_text(encoding="utf-8"))
+
+
 class MemReport(unittest.TestCase):
     """mem_report.py"""
 
@@ -119,6 +235,14 @@ class MemReport(unittest.TestCase):
         self.assertEqual((mm.data, mm.bss, mm.flash_used), (0x400, 0x3000, 0xA000))
         self.assertEqual(mm.symbols, {"FS RAM buffers": 0x1900, "TCB pool": 0x800})
         self.assertEqual(mm.flash_sections, {"text": 0x8000, "data": 0x400})
+
+    def test_flash_ends_at_the_filesystem(self) -> None:
+        path = self.dir / "x.map"
+        path.write_text(MAP, encoding="utf-8")      # a map that does not say where
+        self.assertEqual(mem_report.parse_map(path).flash_total, 0x200000)
+        path.write_text(MAP + " 0x10100000    __picoos_fs_start = 0x10100000\n",
+                        encoding="utf-8")
+        self.assertEqual(mem_report.parse_map(path).flash_total, 0x100000)
 
     def test_refuses_what_is_not_a_map(self) -> None:
         path = self.dir / "x.map"
