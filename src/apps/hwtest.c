@@ -465,6 +465,11 @@ static void mode_kill_blocked(void)
  * that wakes at every tick often stops the killer halfway through the kill.
  * Every bystander must live to count itself.
  *
+ * Slots are given out in turn, so a freed one is normally reused much later.
+ * Sleeping threads fill the table first, until KR_FREE slots are left: just
+ * enough for the victims and the bystanders.  With one more, a kill that goes
+ * wrong hits almost nobody.
+ *
  * All this keeps both cores busy at priority 1, so mode_kill_reuse() does not
  * run until the killer ends it, or KR_LIMIT_US passes.
  * ========================================================================= */
@@ -472,6 +477,7 @@ static void mode_kill_blocked(void)
 #define KR_VICTIMS  6u
 #define KR_MAKERS   3u
 #define KR_BATCH    3u
+#define KR_FREE     (KR_VICTIMS + KR_MAKERS * KR_BATCH)
 #define KR_STOP_US  400u
 #define KR_LIMIT_US 30000000u
 
@@ -518,6 +524,14 @@ static void kr_stopper(void *arg)
     while (!kr_quit) {
         sys_sleep(1);
         kr_spin(KR_STOP_US);
+    }
+}
+
+static void kr_filler(void *arg)
+{
+    (void)arg;
+    while (!kr_quit) {
+        sys_sleep(20);
     }
 }
 
@@ -581,6 +595,17 @@ static void mode_kill_reuse(void)
         wk_start("hwt-maker", kr_maker, (int)i, 1u, THREAD_AFFINITY_C1);
     }
     wk_start("hwt-stopper", kr_stopper, 0, 0u, THREAD_AFFINITY_C0);
+
+    uint32_t free_slots = 0u;
+    for (int i = 0; i < MAX_THREADS; i++) {
+        if (task_get_thread_slot(i) == NULL) { free_slots++; }
+    }
+    bool filled = true;
+    for (; free_slots > KR_FREE + 1u; free_slots--) {     /* 1 for the killer */
+        filled = task_create_thread(proc, "hwt-fill", kr_filler, NULL, 5u, 512u) != NULL && filled;
+    }
+    check(filled, "the thread table is nearly full");
+
     wk_start("hwt-killer", kr_killer, 0, 1u, THREAD_AFFINITY_C0);
     bool done = wait_flag(&kr_killer_done, 60000u);
     kr_quit = true;
@@ -608,7 +633,6 @@ static void mode_kill_reuse(void)
 
 static volatile uint32_t  kn_asked, kn_made, kn_failed, kn_killed, kn_ran;
 static volatile uint32_t  kn_wrong_core, kn_started;
-static volatile uint32_t  kn_first_tid;
 static volatile bool      kn_quit, kn_done;
 
 static void kn_never(void *arg)
@@ -634,16 +658,27 @@ static void kn_maker(void *arg)
     }
 }
 
+/* The TID the next thread will get: like the kernel, skip those whose slot a
+ * longer-lived thread holds.  Call it while nobody creates or ends a thread. */
+static uint32_t kn_next_tid(uint32_t tid)
+{
+    do {
+        tid++;
+    } while (task_get_thread_slot((int)(tid % MAX_THREADS)) != NULL);
+    return tid;
+}
+
 static void kn_killer(void *arg)
 {
     (void)arg;
-    kn_first_tid = (uint32_t)sys_gettid() + 1u;   /* we are the newest thread */
+    uint32_t tid = (uint32_t)sys_gettid();        /* we are the newest thread */
     for (uint32_t i = 0u; i < KN_ROUNDS && kn_failed == 0u; i++) {
         uint32_t t0 = time_us_32();
         bool     killed = false;
+        tid      = kn_next_tid(tid);
         kn_asked = i + 1u;
         while (!killed && time_us_32() - t0 < KN_WAIT_US) {
-            killed = task_kill_thread(kn_first_tid + i);
+            killed = task_kill_thread(tid);
         }
         if (killed) { kn_killed++; }
         while (kn_made != kn_asked && time_us_32() - t0 < 2u * KN_WAIT_US) { }

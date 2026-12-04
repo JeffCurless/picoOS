@@ -111,7 +111,7 @@ apps) handles those in two ways:
 | `kill-mutex` | self-checking | a kill waits for `kmutex_unlock`; the mutex is free afterwards |
 | `kill-file` | self-checking | a killed process's open file is committed and the write buffer freed |
 | `kill-blocked` | self-checking | a thread killed while blocked on a semaphore, event flags, a queue (either side) or a mutex is freed at once; then `MAX_THREADS` + 8 kills in a row leak nothing (#5) |
-| `kill-reuse` | self-checking | kills 1000 processes while their threads exit and other threads take over their TCBs; none of those may die (#27) |
+| `kill-reuse` | self-checking | kills 1000 processes while their threads exit and other threads take over their TCBs, in a nearly full thread table so that slots are reused at once; none of those may die (#27) |
 | `kill-new` | self-checking | kills 10,000 threads, each at the moment it can first be found; none may run or leak memory. Then checks that threads made for one core start there (#55) |
 | `exit` | self-checking | 10,000 threads note their TID and end at once, half with `sys_exit()`, while the maker is interrupted at every tick; `SYS_THREAD_CREATE` must have returned that TID, and nothing may be left behind (#30, #56) |
 | `gpio` | self-checking | bad arguments and system pins are refused; an unused pin works at once; a pin used by PWM is left alone (#16, #32). Drives GPIO 22 |

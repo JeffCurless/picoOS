@@ -585,7 +585,16 @@ picoOS hands out PIDs by range, so you can tell where a process came from by its
 <a id="s-4-3"></a>
 ### 4.3 Fixed tables instead of malloc
 
-TCBs and PCBs live in two static arrays, `tcb_pool[MAX_THREADS]` and `pcb_pool[MAX_PROCESSES]` — 32 and 16 slots unless you change `PICOOS_MAX_THREADS` or `PICOOS_MAX_PROCESSES` in `src/CMakeLists.txt`. Creating a thread scans for a free slot. Only the stack comes from the heap. This is a common embedded design: the kernel's bookkeeping can never fail for lack of heap, and you can see the whole table in a debugger. The price is a hard limit. Try to start a 33rd thread and `task_create_thread()` returns `NULL`. In practice the heap usually runs out first: 32 stacks of 2 KB are 64 KB, most of a 96 KB heap.
+TCBs and PCBs live in two static arrays, `tcb_pool[MAX_THREADS]` and `pcb_pool[MAX_PROCESSES]` — 32 and 16 slots unless you change `PICOOS_MAX_THREADS` or `PICOOS_MAX_PROCESSES` in `src/CMakeLists.txt`. Only the stack comes from the heap. This is a common embedded design: the kernel's bookkeeping can never fail for lack of heap, and you can see the whole table in a debugger. The price is a hard limit. Try to start a 33rd thread and `task_create_thread()` returns `NULL`. In practice the heap usually runs out first: 32 stacks of 2 KB are 64 KB, most of a 96 KB heap.
+
+Slots are reused, and that is a trap. Suppose you keep a pointer to a TCB, the thread ends, and a new thread moves into its slot. Your pointer now means a stranger, and `kill` would hit the wrong thread. So code that wants to remember a thread keeps its **TID**, and the TID is built to make checking it cheap:
+
+```c
+slot = tid % MAX_THREADS;              /* where to look        */
+tcb_pool[slot].tid == tid              /* is it still the one? */
+```
+
+TIDs count up from 1, and a new thread gets the next TID whose slot is free. Say TID 5 ends and TID 37 later moves into the same slot (both leave 5 when divided by 32). Looking up 5 goes to that slot, finds 37 and answers "no such thread". One look at one slot both finds the thread and catches a stale number, with no search. Many systems use this trick, under the name *generation number* or *handle*. It does not remove every race: the thread can still end just after the lookup. That is why a kill checks the TID once more while it holds the scheduler lock.
 
 <a id="s-4-4"></a>
 ### 4.4 Stack sizes and the canary
@@ -1988,7 +1997,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 - kernel process (PID 1) — [3.2](#s-3-2), [4.2](#s-4-2), [15.1](#s-15-1)
 - `kfree()` — [7.5](#s-7-5), [7.8](#s-7-8), [8.9](#s-8-9), [14.1](#s-14-1), [14.2](#s-14-2), [16.2](#s-16-2), [A.3](#s-a-3)
-- `kill`, `killproc` — [4.2](#s-4-2), [4.5](#s-4-5), [4.6](#s-4-6), [4.7](#s-4-7), [5.7](#s-5-7), [7.9](#s-7-9), [8.5](#s-8-5), [8.12](#s-8-12), [9.4](#s-9-4), [10.5](#s-10-5), [13.3](#s-13-3), [16.2](#s-16-2)
+- `kill`, `killproc` — [4.2](#s-4-2), [4.3](#s-4-3), [4.5](#s-4-5), [4.6](#s-4-6), [4.7](#s-4-7), [5.7](#s-5-7), [7.9](#s-7-9), [8.5](#s-8-5), [8.12](#s-8-12), [9.4](#s-9-4), [10.5](#s-10-5), [13.3](#s-13-3), [16.2](#s-16-2)
 - `kmalloc()` — [P.4](#s-p-4), [3.2](#s-3-2), [7.3](#s-7-3), [7.5](#s-7-5), [7.8](#s-7-8), [8.9](#s-8-9), [14.1](#s-14-1), [14.5](#s-14-5), [A.3](#s-a-3)
 - `kmutex_t`, `kmutex_lock()` — [8.5](#s-8-5), [8.12](#s-8-12), [8.13](#s-8-13), [8.14](#s-8-14), [10.4](#s-10-4), [12.6](#s-12-6), [15.4](#s-15-4), [16.2](#s-16-2), [A.3](#s-a-3)
 
@@ -2031,7 +2040,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 **R**
 
-- race condition — [8](#ch-8), [8.1](#s-8-1), [8.12](#s-8-12), [15.5](#s-15-5)
+- race condition — [4.3](#s-4-3), [8](#ch-8), [8.1](#s-8-1), [8.12](#s-8-12), [15.5](#s-15-5)
 - ready queues — [4.1](#s-4-1), [4.5](#s-4-5), [5.2](#s-5-2), [5.6](#s-5-6), [6](#ch-6), [6.1](#s-6-1), [6.4](#s-6-4), [8.4](#s-8-4), [8.5](#s-8-5), [16.2](#s-16-2)
 - reaping — [4.5](#s-4-5)
 - ring buffer — [5.7](#s-5-7), [9.1](#s-9-1)
