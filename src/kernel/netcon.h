@@ -44,6 +44,7 @@ int  netcon_start(void);
 /* Stop listening and drop the connection.  Call before wifi_ap_stop(). */
 void netcon_stop(void);
 
+/* True while a computer is connected. */
 bool netcon_connected(void);
 
 #endif /* KERNEL_NETCON_H */

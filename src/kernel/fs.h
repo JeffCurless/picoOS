@@ -101,6 +101,9 @@ void fs_init(void);
  *   mode uses the same VFS_O_* flags defined in vfs.h.
  *   name is 1 to FS_NAME_MAX - 1 characters after an optional leading '/';
  *   a longer or empty name fails rather than being stored cut short.
+ *   Also fails if the file does not exist (without VFS_O_CREAT), if the file
+ *   or fd table is full, or if another fd is open for writing.
+ *   VFS_O_TRUNC and VFS_O_APPEND count only when opening for writing.
  *   Returns an internal FS fd on success, or -1 on failure.
  */
 int fs_open(const char *name, int mode);
@@ -110,7 +113,8 @@ int fs_open(const char *name, int mode);
  *           Reads directly from XIP-mapped flash (zero RAM overhead).
  *           Every fd but the writer's sees the file as last committed by
  *           fs_close(); the writer's fd reads its own pending data.
- *           Returns -1 for an fd whose file was deleted or formatted away.
+ *           Returns the number of bytes read, 0 at the end of the file, or
+ *           -1 for an fd whose file was deleted or formatted away.
  */
 int fs_read(int fd, uint8_t *buf, uint32_t n);
 
@@ -119,6 +123,9 @@ int fs_read(int fd, uint8_t *buf, uint32_t n);
  *            Data is accumulated in the scratch buffer and committed to
  *            flash when the fd is closed.  The new size is not visible to
  *            other fds (or ls) until then.
+ *            Returns the number of bytes taken: fewer than n if the file
+ *            reaches FS_MAX_FILE_DATA, and -1 once it is full or if the fd
+ *            was not opened for writing.
  */
 int fs_write(int fd, const uint8_t *buf, uint32_t n);
 
@@ -144,6 +151,8 @@ int fs_delete(const char *name);
  * fs_list — iterate over all files.
  *   The callback is called once per existing file with its fs_entry_t.
  *   Iteration stops early if the callback returns a non-zero value.
+ *   The filesystem is locked meanwhile: the callback must not call any fs_*
+ *   or vfs_* function, or it waits for itself for ever.
  */
 void fs_list(int (*callback)(const fs_entry_t *entry));
 

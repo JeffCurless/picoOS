@@ -231,8 +231,25 @@ static inline tcb_t *task_current(void)
  * Task manager API
  * ------------------------------------------------------------------------- */
 
+/* Empty the thread and process tables.  Called once by main(). */
 void     task_init(void);
 
+/*
+ * task_create_thread — create a thread and make it ready to run, on either core.
+ *
+ *   proc        the process it belongs to
+ *   name        copied; at most 15 characters are kept
+ *   entry, arg  it runs entry(arg) and ends when that returns.  arg is not
+ *               copied: it must not point at a local variable of a caller
+ *               that may return first.
+ *   priority    0 (highest) to 7
+ *   stack_size  bytes, from the kernel heap; rounded up to a multiple of 8
+ *
+ * Returns NULL if stack_size is below MIN_STACK_SIZE, if the heap or the
+ * thread table is full, or if proc has been killed.  The thread may run, and
+ * even end, before this returns: use the pointer only to test for NULL,
+ * unless you know that the thread is still there.
+ */
 tcb_t   *task_create_thread(pcb_t      *proc,
                              const char *name,
                              void      (*entry)(void *),
@@ -257,6 +274,13 @@ tcb_t   *task_create_thread_on(pcb_t      *proc,
                                 uint32_t    stack_size,
                                 int8_t      affinity);
 
+/*
+ * task_create_process — create a process, with no threads yet.  Take pid from
+ *                       task_alloc_pid().  Returns NULL if pid is 0 or in
+ *                       use, or if the process table is full.  The process
+ *                       is freed with its last thread.  If its first thread
+ *                       cannot be created, free it with task_free_process().
+ */
 pcb_t   *task_create_process(const char *name, uint32_t pid);
 
 /*
@@ -267,6 +291,12 @@ pcb_t   *task_create_process(const char *name, uint32_t pid);
  */
 uint32_t task_alloc_pid(pid_range_t range);
 
+/*
+ * task_find_thread / task_find_process — look up a TID or PID.  NULL if there
+ * is none.  Nothing keeps the thread or process alive: the slot is reused as
+ * soon as it ends.  Always safe for the caller's own; for any other, use the
+ * pointer at once or keep the number (and the serial, below) instead.
+ */
 tcb_t   *task_find_thread(uint32_t tid);
 pcb_t   *task_find_process(uint32_t pid);
 
@@ -280,7 +310,15 @@ pcb_t   *task_find_process(uint32_t pid);
  */
 uint32_t task_process_serial(uint32_t pid);
 
+/*
+ * task_free_thread — free t's stack and TCB, and its process if t was the last
+ *                    thread in it.  Only for the scheduler and the kill code,
+ *                    which know that nothing can use t any more.  To end a
+ *                    thread, use task_kill_thread().
+ */
 void     task_free_thread(tcb_t *t);
+
+/* Free a process that never got a thread.  NULL is ignored. */
 void     task_free_process(pcb_t *p);
 
 /*
@@ -296,13 +334,17 @@ bool     task_thread_state(const tcb_t *t, uint32_t tid, thread_state_t *state);
  *                    is none.  It takes a TID and not a pointer because a
  *                    TCB is reused as soon as its thread is gone: a pointer
  *                    could come to mean another thread (#27).
- *                    When and how it is freed depends on
- *                    where it is (see sched_kill()):
+ *                    When it is freed depends on where it is (see
+ *                    sched_kill()):
  *                      READY / SLEEPING           freed now
  *                      BLOCKED                    freed now, off its waiter list
  *                      running on the other core  freed when it switches out
  *                      the caller itself          freed at the next yield;
  *                                                 the caller must yield
+ *                    A thread that holds a kmutex lives until it releases
+ *                    its last one.  Its memory from kmalloc() is not freed.
+ *                    Afterwards call vfs_reap_orphans() to close the files
+ *                    of a process that ended with it.
  */
 bool     task_kill_thread(uint32_t tid);
 
@@ -349,10 +391,12 @@ typedef struct {
 /* Copy up to max entries into out; returns how many.  *dropped (if not
  * NULL) receives the number of names that did not fit. */
 int      task_stack_stats(stack_stat_t *out, int max, uint32_t *dropped);
+/* Forget all recorded peaks (shell: stacks reset). */
 void     task_stack_stats_reset(void);
 
-/* Iterate over every allocated TCB/PCB slot (used by shell 'ps'/'threads').
- * Returns the slot pointer or NULL when idx is out of range.              */
+/* Iterate over every TCB/PCB slot (used by shell 'ps'/'threads').  Returns
+ * NULL if slot idx is empty or idx is out of range, so go on to MAX_THREADS
+ * or MAX_PROCESSES.  As with task_find_*(), it may end while you look.    */
 tcb_t   *task_get_thread_slot(int idx);
 pcb_t   *task_get_process_slot(int idx);
 

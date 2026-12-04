@@ -41,6 +41,7 @@ entries are both, and say so.
 | 30 | Low | syscalls | `SYS_EXIT` / `thread_exit` disagree; `SYS_EXIT` walks threads unlocked; `SYS_PS` uses bare `\n` |
 | 33 | Low | sync | Mutex/semaphore barging; no priority inheritance (teaching point) |
 | 34 | Low | shell | `run <app> <arg>` leaks the argument; misleading "pool full" |
+| 56 | Low | kernel | The TID reported for a new thread can be wrong if the thread ends at once |
 | 35 | Low | docs | Stale comments and docs (thread count, "boundary-tag" heap) |
 | 36 | Low | size | Float printf and lwIP asserts still built in |
 | 38 | Low | cleanup | Duplicated code in the shell and `sync.c` |
@@ -258,6 +259,21 @@ is full, `cmd_run` reports "cannot create process (pool full)".
 **Fix idea:** free the argument in the launcher once the app has copied it, or
 in the thread-exit path; report a full PID range as such.
 
+### #56 — Wrong TID for a thread that ends at once
+
+**Where:** `SYS_THREAD_CREATE` in `src/kernel/syscall.c`; `cmd_run()`, AUTORUN and
+the button monitor in `src/shell/shell.c`.
+
+`task_create_thread()` returns a pointer, and the callers then read `t->tid`. The
+new thread may already have run and ended on the other core. Its TCB is then free,
+and another new thread can have taken it, so the TID read is that thread's. In the
+shell this only prints a wrong number. A caller of `SYS_THREAD_CREATE` could pass
+it to `SYS_KILL` and kill the wrong thread. Nothing in picoOS does. Found by
+reading the code (2026-12-04), not seen happening.
+
+**Fix idea:** let `task_create_thread_on()` hand back the TID it assigned while it
+still holds the locks.
+
 ### #35 — Stale comments and docs
 
 - `src/kernel/sync.c` (event flags): "MAX_THREADS is small (16)"; it is 32.
@@ -335,11 +351,11 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
-| 55 | A kill could free a thread that was still being created, which then ran in freed memory | 0.6.5 | |
-| 32 | `/dev/gpio` never initialised the pin, and could drive pins of the display, the LED and the radio | 0.6.5 | |
-| 27 | A kill could hit an unrelated thread or process that had reused the slot | 0.6.5 | |
-| 16 | `/dev/gpio` ioctls did not check the pin or the argument | 0.6.5 | |
-| 10 | Running `producer` again stranded a waiting `consumer` | 0.6.5 | |
+| 55 | A kill could free a thread that was still being created, which then ran in freed memory | 0.6.5 | 2bf3695 |
+| 32 | `/dev/gpio` never initialised the pin, and could drive pins of the display, the LED and the radio | 0.6.5 | 2bf3695 |
+| 27 | A kill could hit an unrelated thread or process that had reused the slot | 0.6.5 | 2bf3695 |
+| 16 | `/dev/gpio` ioctls did not check the pin or the argument | 0.6.5 | 2bf3695 |
+| 10 | Running `producer` again stranded a waiting `consumer` | 0.6.5 | 2bf3695 |
 | 54 | Smaller faults in the Python tools; nothing stopped a firmware too big for its 1 MB of flash | 0.6.4 | a599aba |
 | 50 | `console.py --upload` could run the file as shell commands or store it altered, and reported success | 0.6.3 | d3e133c |
 | 49 | A one-shot scan while connected left the WiFi state "down" | 0.6.3 | d3e133c |
