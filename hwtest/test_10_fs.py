@@ -1,16 +1,19 @@
 """Filesystem round trips through the shell."""
 
-from harness import check
+from __future__ import annotations
+
+from harness import Context, check, run_device_test
+from pico import Pico
 
 F = "hwt_fs.txt"
 
 
-def _rm(p, *names):
+def _rm(p: Pico, *names: str) -> None:
     for name in names:
         p.cmd(f"rm {name}")   # ignore "not found"
 
 
-def test_write_cat_rm(ctx):
+def test_write_cat_rm(ctx: Context) -> None:
     p = ctx.pico
     try:
         out = p.cmd(f"fs write {F} hello hardware test")
@@ -23,7 +26,7 @@ def test_write_cat_rm(ctx):
         _rm(p, F)
 
 
-def test_append(ctx):
+def test_append(ctx: Context) -> None:
     p = ctx.pico
     try:
         p.cmd(f"fs write {F} line one")
@@ -35,7 +38,7 @@ def test_append(ctx):
         _rm(p, F)
 
 
-def test_multiline_write(ctx):
+def test_multiline_write(ctx: Context) -> None:
     """`fs write <f>` reads its own lines.  Each one is sent only after its
     "> " prompt; sent early, a line would be read by the wrong reader."""
     p = ctx.pico
@@ -52,7 +55,7 @@ def test_multiline_write(ctx):
         _rm(p, F)
 
 
-def test_survives_reboot(ctx):
+def test_survives_reboot(ctx: Context) -> None:
     p = ctx.pico
     try:
         p.cmd(f"fs write {F} persists across reboot")
@@ -69,12 +72,12 @@ LONG = "hwt_longname_16c"   # 16 chars: one too many
 SHORT = LONG[:15]           # the most a name can hold
 
 
-def _entries(p, name):
+def _entries(p: Pico, name: str) -> list[str]:
     """ls rows whose name column is exactly `name`."""
     return [ln for ln in p.lines(p.cmd("ls")) if ln.split()[:1] == [name]]
 
 
-def test_long_name_refused_by_shell(ctx):
+def test_long_name_refused_by_shell(ctx: Context) -> None:
     p = ctx.pico
     assert len(LONG) == 16 and len(SHORT) == 15
     try:
@@ -95,21 +98,17 @@ def test_long_name_refused_by_shell(ctx):
         _rm(p, SHORT)
 
 
-def test_long_name_refused_by_kernel(ctx):
+def test_long_name_refused_by_kernel(ctx: Context) -> None:
     """Through vfs_open() on the device, past the shell's length check."""
     p = ctx.pico
     try:
-        since = p.mark()
-        p.cmd("run hwtest fs-longname")
-        m = p.expect(r"\[hwtest\] fs-longname: RESULT: (PASS|FAIL)", timeout=20.0, since=since)
-        fails = [ln for ln in p.text_since(since).split("\n") if "FAIL " in ln]
-        check(m.group(1) == "PASS", f"device test fs-longname failed: {fails}")
+        run_device_test(p, "fs-longname")
         check(_entries(p, SHORT) == [], "the device test left no file behind")
     finally:
         _rm(p, SHORT)
 
 
-def test_trunc_without_write_survives_reboot(ctx):
+def test_trunc_without_write_survives_reboot(ctx: Context) -> None:
     """#18: `fs write <f>` then "." at once opens with O_TRUNC and writes
     nothing.  The file showed 0 bytes, but a reboot brought the old data
     back: the truncation was never committed to flash."""
@@ -119,16 +118,16 @@ def test_trunc_without_write_survives_reboot(ctx):
         since = p.start(f"fs write {F}")
         p.expect(r"\n> ", since=since)
         p.type_lines(["."])
-        check(_entries(p, F) and _entries(p, F)[0].split()[1] == "0", "0 bytes after truncate")
+        check([row.split()[1] for row in _entries(p, F)] == ["0"], "0 bytes after truncate")
         p.reboot()
         rows = _entries(p, F)
-        check(rows and rows[0].split()[1] == "0", f"still 0 bytes after reboot: {rows}")
+        check([row.split()[1] for row in rows] == ["0"], f"still 0 bytes after reboot: {rows}")
         check("old contents" not in p.cmd(f"cat {F}"), "the old data is gone")
     finally:
         _rm(p, F)
 
 
-def test_full_length_line_keeps_newline(ctx):
+def test_full_length_line_keeps_newline(ctx: Context) -> None:
     """#39: interactive `fs write` dropped the newline of a line that filled
     the shell's line buffer (127 chars), joining it to the next line."""
     p = ctx.pico
@@ -144,14 +143,10 @@ def test_full_length_line_keeps_newline(ctx):
         _rm(p, F)
 
 
-def test_other_fds_during_write_and_delete(ctx):
+def test_other_fds_during_write_and_delete(ctx: Context) -> None:
     """#31 and #8, through vfs_* on the device (see `run hwtest fs-fds`)."""
     p = ctx.pico
     try:
-        since = p.mark()
-        p.cmd("run hwtest fs-fds")
-        m = p.expect(r"\[hwtest\] fs-fds: RESULT: (PASS|FAIL)", timeout=20.0, since=since)
-        fails = [ln for ln in p.text_since(since).split("\n") if "FAIL " in ln]
-        check(m.group(1) == "PASS", f"device test fs-fds failed: {fails}")
+        run_device_test(p, "fs-fds")
     finally:
         _rm(p, "hwt_fds_a.txt", "hwt_fds_b.txt")

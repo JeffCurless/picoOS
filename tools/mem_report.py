@@ -3,21 +3,24 @@
 mem_report.py — picoOS flash and SRAM usage report from linker map file.
 
 Usage:
-    python3 tools/mem_report.py                             # default map path
-    python3 tools/mem_report.py build/src/picoos.elf.map   # positional path
-    python3 tools/mem_report.py --map path/to/foo.map      # named option
+    python3 tools/mem_report.py                             # the newest map in builds/
+    python3 tools/mem_report.py builds/pico_D/src/picoos_D-v0.6.3.elf.map
+    python3 tools/mem_report.py --map path/to/foo.map       # named option
     python3 tools/mem_report.py --brief                     # one-line summary only
 """
+
+from __future__ import annotations
 
 import argparse
 import re
 import sys
+from dataclasses import dataclass
+from pathlib import Path
 
-DEFAULT_MAP = "build/src/picoos.elf.map"
+BUILDS = Path(__file__).resolve().parent.parent / "builds"
 
-# SRAM totals (main RAM + SCRATCH_X + SCRATCH_Y) by chip.
-# Used both to identify the chip from a parsed total and as the fallback
-# when the Memory Configuration section cannot be found in the map.
+# SRAM totals (main RAM + SCRATCH_X + SCRATCH_Y) by chip, used to identify the
+# chip from the total in the map.
 _CHIP_SRAM = {
     "RP2040": 264 * 1024,   # 256 KB + 4 KB + 4 KB
     "RP2350": 520 * 1024,   # 512 KB + 4 KB + 4 KB
@@ -25,41 +28,15 @@ _CHIP_SRAM = {
 
 FLASH_ORIGIN = 0x10000000   # XIP base address, same on both chips
 
-
-def chip_from_sram(total_sram):
-    """Return the chip name whose canonical SRAM total best matches total_sram.
-
-    Accepts a ±10 % tolerance to absorb minor linker-script variations.
-    Returns 'Unknown' if no chip matches.
-    """
-    for name, canonical in _CHIP_SRAM.items():
-        if abs(total_sram - canonical) <= canonical // 10:
-            return name
-    return "Unknown"
-
-
-def chip_from_path(path):
-    """Guess the chip name from the map file path (last resort fallback).
-
-    Relies on picoOS's output naming convention:
-      pico2wos-*.elf.map  → RP2350
-      picoos-*.elf.map    → RP2040
-    """
-    name = path.lower()
-    if "pico2" in name:
-        return "RP2350"
-    return "RP2040"
-
+OTHER = "SDK / other"
 
 # Subsystem attribution: (substring_to_match, display_label)
 # Matched in order; first match wins.
 SUBSYSTEMS = [
-    ("stack_pool",  "Thread stacks"),
     ("heap_memory", "Kernel heap"),
     ("framebuffer", "Display framebuffer"),
-    ("fs_buffer",    "FS RAM buffer"),
-    ("fs_ram",       "FS RAM buffer"),
-    ("superblock_ram", "FS RAM buffer"),
+    ("fs_buffer",   "FS RAM buffers"),
+    ("superblock_store", "FS RAM buffers"),
     ("tcb_pool",    "TCB pool"),
     ("pcb_pool",    "PCB pool"),
     ("fd_table",    "VFS fd table"),
@@ -77,252 +54,245 @@ FLASH_SECTIONS = [
 ]
 
 
-def label_for(symbol_name):
+class MapError(Exception):
+    """The file is not a linker map this script can read."""
+
+
+@dataclass
+class MemoryMap:
+    """What the report needs from a map file; all sizes in bytes."""
+    sram_total: int
+    data: int                   # .data in SRAM
+    bss: int
+    symbols: dict[str, int]     # SUBSYSTEMS label -> size
+    flash_total: int
+    flash_used: int
+    flash_sections: dict[str, int]      # section name -> size
+
+
+def chip_from_sram(total_sram: int) -> str:
+    """Return the chip name whose canonical SRAM total best matches total_sram.
+
+    Accepts a ±10 % tolerance to absorb minor linker-script variations.
+    Returns 'Unknown' if no chip matches.
+    """
+    for name, canonical in _CHIP_SRAM.items():
+        if abs(total_sram - canonical) <= canonical // 10:
+            return name
+    return "Unknown"
+
+
+def label_for(symbol_name: str) -> str:
+    """The report row that a symbol's size is added to."""
     for fragment, label in SUBSYSTEMS:
         if fragment in symbol_name:
             return label
-    return "SDK / other"
+    return OTHER
 
 
-def parse_map(path):
-    try:
-        with open(path) as f:
-            lines = f.readlines()
-    except FileNotFoundError:
-        print(f"error: map file not found: {path}", file=sys.stderr)
-        sys.exit(1)
-    except OSError as e:
-        print(f"error: {e}", file=sys.stderr)
-        sys.exit(1)
-
-    # --- Memory Configuration: SRAM and flash totals ---
-    total_sram  = 0
-    flash_total = 0
-    in_mem_config = False
+def parse_memory_config(lines: list[str]) -> tuple[int, int]:
+    """The "Memory Configuration" table: (SRAM total, flash total)."""
+    sram = flash = 0
+    in_table = False
     for line in lines:
         stripped = line.strip()
         if stripped == "Memory Configuration":
-            in_mem_config = True
-            continue
-        if in_mem_config:
-            if stripped == "Linker script and memory map":
-                break
-            m = re.match(r'^(FLASH|RAM|SCRATCH_\w+)\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)',
-                         stripped)
-            if m:
-                size = int(m.group(3), 16)
-                if m.group(1) == "FLASH":
-                    flash_total = size
-                else:
-                    total_sram += size
-
-    if total_sram == 0:
-        chip = chip_from_path(path)
-        total_sram = _CHIP_SRAM[chip]
-        print(
-            f"warning: Memory Configuration section not found in {path};\n"
-            f"         guessing {chip} ({total_sram // 1024} KB) from filename.",
-            file=sys.stderr,
-        )
-
-    # --- Flash used: __flash_binary_end symbol ---
-    # Appears as either:
-    #   "  0x1000f188   __flash_binary_end = ."
-    #   "  0x10057320   PROVIDE (__flash_binary_end = .)"
-    flash_binary_end = 0
-    flash_end_re = re.compile(
-        r'^\s+(0x1[0-9a-fA-F]+)\s+(?:PROVIDE\s*\(\s*)?__flash_binary_end'
-    )
-    for line in lines:
-        m = flash_end_re.match(line)
-        if m:
-            flash_binary_end = int(m.group(1), 16)
+            in_table = True
+        elif stripped == "Linker script and memory map":
             break
+        elif in_table:
+            m = re.match(r'^(FLASH|RAM|SCRATCH_\w+)\s+0x[0-9a-fA-F]+\s+(0x[0-9a-fA-F]+)',
+                         stripped)
+            if m and m.group(1) == "FLASH":
+                flash = int(m.group(2), 16)
+            elif m:
+                sram += int(m.group(2), 16)
+    return sram, flash
 
-    flash_used = flash_binary_end - FLASH_ORIGIN if flash_binary_end else 0
 
-    # --- Flash section breakdown ---
-    # Top-level flash sections: ".boot2  0x10000000  0x100"
-    # .data also has a load address in flash: ".data  0x20000xxx  0xSIZE  load address 0x10xxxxxx"
-    flash_section_sizes = {}   # section_name -> bytes
-    top_flash_re = re.compile(
-        r'^\.(\w+)\s+(0x1[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)'
-    )
-    data_load_re = re.compile(
-        r'^\.data\s+0x[0-9a-fA-F]+\s+(0x[0-9a-fA-F]+)\s+load address\s+(0x1[0-9a-fA-F]+)'
-    )
+def parse_flash_used(lines: list[str]) -> int:
+    """Flash used, from the __flash_binary_end symbol.  It appears as either:
+         "  0x1000f188   __flash_binary_end = ."
+         "  0x10057320   PROVIDE (__flash_binary_end = .)"
+    """
+    end_re = re.compile(
+        r'^\s+(0x1[0-9a-fA-F]+)\s+(?:PROVIDE\s*\(\s*)?__flash_binary_end')
     for line in lines:
-        m = data_load_re.match(line)
+        m = end_re.match(line)
         if m:
-            flash_section_sizes["data"] = int(m.group(1), 16)
-            continue
-        m = top_flash_re.match(line)
-        if m:
-            name = m.group(1)
-            size = int(m.group(3), 16)
-            if name != "data" and size > 0:
-                flash_section_sizes[name] = size
+            return int(m.group(1), 16) - FLASH_ORIGIN
+    return 0
 
-    # --- Section totals for .data and .bss (SRAM) ---
-    data_total = 0
-    bss_total  = 0
-    section_re = re.compile(r'^(\.(data|bss))\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)')
+
+def parse_flash_sections(lines: list[str]) -> dict[str, int]:
+    """Sizes of the top-level sections in flash: ".boot2  0x10000000  0x100".
+    .data runs in SRAM and has its load address in flash:
+    ".data  0x20000xxx  0xSIZE  load address 0x10xxxxxx"."""
+    sizes: dict[str, int] = {}
+    top_re = re.compile(r'^\.(\w+)\s+0x1[0-9a-fA-F]+\s+(0x[0-9a-fA-F]+)')
+    data_re = re.compile(
+        r'^\.data\s+0x[0-9a-fA-F]+\s+(0x[0-9a-fA-F]+)\s+load address\s+0x1[0-9a-fA-F]+')
+    for line in lines:
+        m = data_re.match(line)
+        if m:
+            sizes["data"] = int(m.group(1), 16)
+            continue
+        m = top_re.match(line)
+        if m and m.group(1) != "data" and int(m.group(2), 16) > 0:
+            sizes[m.group(1)] = int(m.group(2), 16)
+    return sizes
+
+
+def parse_sram_sections(lines: list[str]) -> tuple[int, int]:
+    """Sizes of (.data, .bss) in SRAM."""
+    sizes = {"data": 0, "bss": 0}
+    section_re = re.compile(r'^\.(data|bss)\s+0x[0-9a-fA-F]+\s+(0x[0-9a-fA-F]+)')
     for line in lines:
         m = section_re.match(line)
         if m:
-            size = int(m.group(4), 16)
-            if m.group(2) == "data":
-                data_total = size
-            else:
-                bss_total = size
+            sizes[m.group(1)] = int(m.group(2), 16)
+    return sizes["data"], sizes["bss"]
 
-    # --- Named BSS symbol sizes ---
-    # Two formats in the map:
-    #   one-line:  " .bss.NAME  0xADDR  0xSIZE  file.o"
-    #   two-line:  " .bss.NAME\n             0xADDR  0xSIZE  file.o"
-    symbol_sizes = {}  # label -> bytes
 
-    one_line_re = re.compile(
-        r'^\s+\.(\S+)\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s+\S'
-    )
-    pending_symbol = None
-    addr_only_re = re.compile(r'^\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s+\S')
+def parse_symbols(lines: list[str]) -> dict[str, int]:
+    """Total size per SUBSYSTEMS label.  A symbol has one of two forms:
+         one line:   " .bss.NAME  0xADDR  0xSIZE  file.o"
+         two lines:  " .bss.NAME\\n             0xADDR  0xSIZE  file.o"
+    """
+    sizes: dict[str, int] = {}
+    one_line_re = re.compile(r'^\s+\.(\S+)\s+0x[0-9a-fA-F]+\s+(0x[0-9a-fA-F]+)\s+\S')
+    name_only_re = re.compile(r'^\s+\.(\S+)\s*$')
+    addr_only_re = re.compile(r'^\s+0x[0-9a-fA-F]+\s+(0x[0-9a-fA-F]+)\s+\S')
 
+    def add(name: str, size: int) -> None:
+        label = label_for(name)
+        if "." in name and label != OTHER:
+            sizes[label] = sizes.get(label, 0) + size
+
+    pending: str | None = None      # a name whose address is on the next line
     for line in lines:
-        if pending_symbol is not None:
+        if pending is not None:
             m = addr_only_re.match(line)
             if m:
-                size = int(m.group(2), 16)
-                lbl = label_for(pending_symbol)
-                if lbl != "SDK / other":
-                    symbol_sizes[lbl] = symbol_sizes.get(lbl, 0) + size
-            pending_symbol = None
+                add(pending, int(m.group(1), 16))
+            pending = None
             continue
-
         m = one_line_re.match(line)
         if m:
-            sym_name = m.group(1)
-            size = int(m.group(3), 16)
-            if "." in sym_name:
-                lbl = label_for(sym_name)
-                if lbl != "SDK / other":
-                    symbol_sizes[lbl] = symbol_sizes.get(lbl, 0) + size
+            add(m.group(1), int(m.group(2), 16))
             continue
-
-        m2 = re.match(r'^\s+\.(\S+)\s*$', line)
-        if m2 and "." in m2.group(1):
-            pending_symbol = m2.group(1)
-
-    return (total_sram, data_total, bss_total, symbol_sizes,
-            flash_total, flash_used, flash_section_sizes)
+        m = name_only_re.match(line)
+        if m and "." in m.group(1):
+            pending = m.group(1)
+    return sizes
 
 
-def fmt_row(label, size, total):
+def parse_map(path: Path) -> MemoryMap:
+    """Read a linker map.  Raises OSError, or MapError if it is not one."""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    sram_total, flash_total = parse_memory_config(lines)
+    flash_used = parse_flash_used(lines)
+    if not (sram_total and flash_total and flash_used):
+        raise MapError(f"{path} is not the linker map of a picoOS build")
+    data, bss = parse_sram_sections(lines)
+    return MemoryMap(sram_total, data, bss, parse_symbols(lines),
+                     flash_total, flash_used, parse_flash_sections(lines))
+
+
+def newest_map() -> Path | None:
+    """The map of the latest build, or None if nothing is built."""
+    maps = list(BUILDS.glob("*/src/*.elf.map"))
+    return max(maps, key=lambda p: p.stat().st_mtime) if maps else None
+
+
+def fmt_row(label: str, size: int, total: int) -> str:
+    """One line of a table."""
     kb  = size / 1024
     pct = 100.0 * size / total if total else 0.0
     return f"  {label:<32} {size:>8}   {kb:>7.1f}   {pct:>6.1f} %"
 
 
-def report(path, brief):
-    (total_sram, data_total, bss_total, symbol_sizes,
-     flash_total, flash_used, flash_section_sizes) = parse_map(path)
-
-    chip = chip_from_sram(total_sram)
-
-    sram_used = data_total + bss_total
-    sram_free = total_sram - sram_used
-    flash_free = flash_total - flash_used if flash_total else 0
-
-    if brief:
-        sram_pct  = 100.0 * sram_used  / total_sram  if total_sram  else 0.0
-        flash_pct = 100.0 * flash_used / flash_total if flash_total else 0.0
-        print(
-            f"[{chip}]  "
-            f"Flash: {flash_used/1024:.1f} / {flash_total/1024:.1f} KB used ({flash_pct:.1f} %)  |  "
-            f"SRAM: {sram_used/1024:.1f} / {total_sram/1024:.1f} KB used ({sram_pct:.1f} %)"
-        )
-        return
-
+def print_table(title: str, total: int, used: int, rows: list[tuple[str, int]]) -> None:
+    """Print the rows that are not empty, then what is used and free."""
     sep = "-" * 60
-    col_hdr = f"  {'Region':<32} {'Bytes':>8}   {'KB':>7}   {'% of total':>10}"
+    print(f"\n{title:<18}: {total} bytes ({total // 1024} KB)")
+    print(sep)
+    print(f"  {'Region':<32} {'Bytes':>8}   {'KB':>7}   {'% of total':>10}")
+    print(sep)
+    for label, size in rows:
+        if size > 0:
+            print(fmt_row(label, size, total))
+    print(sep)
+    print(fmt_row("TOTAL USED", used, total))
+    print(fmt_row("FREE", total - used, total))
 
+
+def report_brief(mm: MemoryMap) -> None:
+    """Print the one-line summary."""
+    sram_used = mm.data + mm.bss
+    print(f"[{chip_from_sram(mm.sram_total)}]  "
+          f"Flash: {mm.flash_used / 1024:.1f} / {mm.flash_total / 1024:.1f} KB used "
+          f"({100.0 * mm.flash_used / mm.flash_total:.1f} %)  |  "
+          f"SRAM: {sram_used / 1024:.1f} / {mm.sram_total / 1024:.1f} KB used "
+          f"({100.0 * sram_used / mm.sram_total:.1f} %)")
+
+
+def report(path: Path, mm: MemoryMap) -> None:
+    """Print the flash and SRAM tables."""
     print(f"\npicoOS memory report — {path}")
-    print(f"Chip              : {chip}")
+    print(f"Chip              : {chip_from_sram(mm.sram_total)}")
 
-    # ---- Flash ----
-    print(f"\nFlash total       : {flash_total} bytes ({flash_total // 1024} KB)")
-    print(sep)
-    print(col_hdr)
-    print(sep)
+    rows = [(label, mm.flash_sections.get(name, 0)) for name, label in FLASH_SECTIONS]
+    rest = mm.flash_used - sum(size for _, size in rows)
+    rows.append(("SDK / other (firmware, WiFi, ...)", rest))
+    print_table("Flash total", mm.flash_total, mm.flash_used, rows)
 
-    # Named sections in FLASH_SECTIONS order; skip any with zero size
-    accounted = 0
-    for sec_name, label in FLASH_SECTIONS:
-        size = flash_section_sizes.get(sec_name, 0)
-        if size:
-            print(fmt_row(label, size, flash_total))
-            accounted += size
-
-    # Anything in flash not covered by the named sections above
-    sdk_flash = max(0, flash_used - accounted)
-    if sdk_flash:
-        print(fmt_row("SDK / other (firmware, WiFi, ...)", sdk_flash, flash_total))
-
-    print(sep)
-    print(fmt_row("TOTAL USED", flash_used, flash_total))
-    print(fmt_row("FREE", flash_free, flash_total))
-
-    # ---- SRAM ----
-    print(f"\nSRAM total        : {total_sram} bytes ({total_sram // 1024} KB)")
-    print(sep)
-    print(col_hdr)
-    print(sep)
-
-    seen = set()
-    ordered_labels = []
-    for _, label in SUBSYSTEMS:
-        if label not in seen:
-            seen.add(label)
-            ordered_labels.append(label)
-
-    for label in ordered_labels:
-        size = symbol_sizes.get(label, 0)
-        if size:
-            print(fmt_row(label, size, total_sram))
-
-    print(fmt_row(".data (init'd globals)", data_total, total_sram))
-
-    attributed_bss = sum(symbol_sizes.values())
-    sdk_other = max(0, bss_total - attributed_bss)
-    if sdk_other:
-        print(fmt_row("SDK / other", sdk_other, total_sram))
-
-    print(sep)
-    print(fmt_row("TOTAL USED", sram_used, total_sram))
-    print(fmt_row("FREE", sram_free, total_sram))
+    labels = dict.fromkeys(label for _, label in SUBSYSTEMS)    # once each, in order
+    rows = [(label, mm.symbols.get(label, 0)) for label in labels]
+    rows.append((".data (init'd globals)", mm.data))
+    rows.append((OTHER, mm.bss - sum(mm.symbols.values())))
+    print_table("SRAM total", mm.sram_total, mm.data + mm.bss, rows)
     print()
 
 
-def main():
+def main() -> int:
+    """Returns the exit status: 1 if there is no map to report on."""
     parser = argparse.ArgumentParser(
         description="Report picoOS flash and SRAM usage from a linker map file."
     )
     parser.add_argument(
-        "mapfile", nargs="?", metavar="MAP",
+        "mapfile", nargs="?", metavar="MAP", type=Path,
         help="path to the .elf.map file (positional)"
     )
     parser.add_argument(
-        "--map", default=None, metavar="PATH",
-        help=f"path to the .elf.map file (default: {DEFAULT_MAP})"
+        "--map", default=None, metavar="PATH", type=Path,
+        help="path to the .elf.map file (default: the newest one in builds/)"
     )
     parser.add_argument(
         "--brief", action="store_true",
         help="print a single summary line instead of the full table"
     )
     args = parser.parse_args()
-    map_path = args.mapfile or args.map or DEFAULT_MAP
-    report(map_path, args.brief)
+
+    path: Path | None = args.mapfile or args.map
+    if path is None:
+        path = newest_map()
+        if path is None:
+            print("error: no map file in builds/ — run ./build first, or name one",
+                  file=sys.stderr)
+            return 1
+        print(f"using {path}", file=sys.stderr)
+    try:
+        mm = parse_map(path)
+    except (OSError, MapError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    if args.brief:
+        report_brief(mm)
+    else:
+        report(path, mm)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

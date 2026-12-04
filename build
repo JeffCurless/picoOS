@@ -9,6 +9,7 @@
 #   ./build wifi      build picow + pico2w  (6 variants) plus 2 *_INJ test images
 #                     with PICOOS_SCAN_RACE_INJECT on, for the on-device scantest
 #   ./build tests     build and run host-native unit tests
+#   ./build lint      check all Python code with pylint and mypy
 #
 # Build directories: builds/<board>_ND | builds/<board>_D | builds/<board>_D2
 #                    (builds/<board>_INJ for "wifi", builds/tests for "tests")
@@ -50,7 +51,29 @@ run_tests() {
     ctest --test-dir "$dir" --output-on-failure
 }
 
+# ---------------------------------------------------------------------------
+# Python checks: settings in pyproject.toml, exceptions in docs/testing.md
+# ---------------------------------------------------------------------------
+run_lint() {
+    local files="tools/*.py hwtest/*.py docs/book/*.py tests/tools/*.py"
+    local tool status=0
+    for tool in pylint mypy; do
+        echo "--- $tool ---"
+        if ! python3 -c "import $tool" 2>/dev/null; then
+            echo "$tool is not installed; see \"Python checks\" in docs/testing.md" >&2
+            status=1
+            continue
+        fi
+        python3 -m "$tool" $files || status=1
+    done
+    return $status
+}
+
 case "${1:-all}" in
+    lint)
+        run_lint
+        exit $?
+        ;;
     tests)
         run_tests
         exit $?
@@ -60,7 +83,7 @@ case "${1:-all}" in
     pico2) BOARDS="pico2 pico2w" ;;
     wifi)  BOARDS="picow pico2w" ;;
     *)
-        echo "Usage: $0 [all|pico|pico2|wifi|tests]" >&2
+        echo "Usage: $0 [all|pico|pico2|wifi|tests|lint]" >&2
         exit 1
         ;;
 esac

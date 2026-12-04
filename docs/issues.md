@@ -195,10 +195,8 @@ Reproduced on the PC:
 - `console.py --host` says nothing while it cannot connect, whatever the reason.
 - `console.py`: a character of several bytes that is split between two reads
   shows as replacement characters.
-- `mem_report.py`: the default map path is under `build/`, which is a script, so
-  it always fails without an argument (README shows that use). Flash is given
-  as a share of the whole chip, but firmware must end before the filesystem at
-  1 MB, and nothing in the build checks that.
+- `mem_report.py`: flash is given as a share of the whole chip, but firmware must
+  end before the filesystem at 1 MB, and nothing in the build checks that.
 - `mkimage.py`: an image file name with a non-ASCII character fails with
   `UnicodeEncodeError`.
 

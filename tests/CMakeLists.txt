@@ -168,3 +168,20 @@ target_include_directories(test_dhcpd PRIVATE ${KERNEL_SRC} ${CMAKE_CURRENT_SOUR
 target_compile_options(test_dhcpd PRIVATE ${TEST_FLAGS} -fsanitize=address,undefined)
 target_link_options(test_dhcpd PRIVATE -fsanitize=address,undefined)
 add_test(NAME dhcpd COMMAND test_dhcpd)
+
+# ---------------------------------------------------------------------------
+# Python tools (tools/*.py)
+#
+# console.py needs pyserial, so without it this test is left out.
+# ---------------------------------------------------------------------------
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+    execute_process(COMMAND ${Python3_EXECUTABLE} -c "import serial"
+                    RESULT_VARIABLE NO_PYSERIAL OUTPUT_QUIET ERROR_QUIET)
+    if(NO_PYSERIAL)
+        message(STATUS "pyserial not found: skipping the tests of the Python tools")
+    else()
+        add_test(NAME tools COMMAND ${Python3_EXECUTABLE}
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_tools.py)
+    endif()
+endif()

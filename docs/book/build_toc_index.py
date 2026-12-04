@@ -13,9 +13,12 @@ numbers, so they stay correct in any print layout. --report prints where each
 index term was found, to help tune INDEX_TERMS.
 """
 
+from __future__ import annotations
+
 import re
 import sys
 from pathlib import Path
+from typing import List, NamedTuple, Optional, Tuple
 
 BOOK = Path(__file__).with_name("learning-operating-systems-with-picoos.md")
 
@@ -28,7 +31,7 @@ INDEX_START = "<!-- index:start -->"
 # replaces the search for words that appear almost everywhere, so the index
 # cites only their main discussions. A bare chapter number ("15") cites the
 # chapter's opening paragraphs, before its first numbered section.
-INDEX_TERMS = [
+INDEX_TERMS: List[Tuple[str, Optional[str], Optional[List[str]]]] = [
     ("affinity", r"\baffinity\b", None),
     ("`app_table[]`", r"app_table", None),
     ("applications, writing", None, ["14", "14.1", "14.2", "14.3", "14.4", "14.5"]),
@@ -188,7 +191,21 @@ NO_SEARCH = {"A.1"}
 NOISY = 9
 
 
-def strip_generated(text):
+class Section(NamedTuple):
+    """A numbered section, or the opening paragraphs of a chapter."""
+    sid: str            # "7.5"; a bare "7" is the chapter's opening
+    title: str
+    chap: str           # chapter key: "7", "P" or "A"
+    body: list[str]
+
+
+class Chapter(NamedTuple):
+    """A ## heading."""
+    key: str
+    title: str
+
+
+def strip_generated(text: str) -> str:
     """Remove everything this script added, restoring the plain book."""
     text = re.sub(re.escape(TOC_START) + r".*?" + re.escape(TOC_END) + r"\n*",
                   "", text, flags=re.S)
@@ -200,60 +217,64 @@ def strip_generated(text):
     return text
 
 
-def chapter_key(title):
+def chapter_key(title: str) -> str:
+    """The chapter's number, P for the preface or A for the appendix."""
     if title.startswith("Preface"):
         return "P"
     if title.startswith("Appendix"):
         return "A"
     m = re.match(r"Chapter (\d+)", title)
-    return m.group(1) if m else None
+    if not m:
+        sys.exit(f"heading {title!r} is not a chapter, the preface or the appendix")
+    return m.group(1)
 
 
-def number_sections(lines):
+def number_sections(lines: list[str]) -> tuple[list[str], list[Section], list[Chapter]]:
     """Number ### headings, add anchors, and return the section list.
 
-    Each section is [id, title, chapter key, body lines]; a chapter's opening
-    paragraphs are a section whose id is the bare chapter key. Chapters are
-    (key, title). Fenced code is skipped so '#include' is never a heading.
+    Returns the new lines too. Fenced code is skipped so '#include' is never
+    a heading.
     """
-    out, sections, chapters = [], [], []
+    out: list[str] = []
+    sections: list[Section] = []
+    chapters: list[Chapter] = []
     in_code = False
-    chap, chap_title, n = None, None, 0
-    current = None
+    n = 0                       # sections so far in this chapter
     for line in lines:
         if line.startswith("```"):
             in_code = not in_code
         if not in_code and line.startswith("## "):
-            chap_title = line[3:].strip()
-            chap, n = chapter_key(chap_title), 0
-            chapters.append((chap, chap_title))
+            title = line[3:].strip()
+            chap, n = chapter_key(title), 0
+            chapters.append(Chapter(chap, title))
             out.append(f'<a id="ch-{chap.lower()}"></a>')
             out.append(line)
-            current = [chap, chap_title, chap, []]   # the chapter's opening
-            sections.append(current)
+            sections.append(Section(chap, title, chap, []))   # its opening
             continue
-        if not in_code and line.startswith("### ") and chap:
+        if not in_code and line.startswith("### ") and chapters:
             n += 1
+            chap = chapters[-1].key
             sid = f"{chap}.{n}"
             title = line[4:].strip()
-            current = [sid, title, chap, []]
-            sections.append(current)
+            sections.append(Section(sid, title, chap, []))
             out.append(f'<a id="s-{sid.lower().replace(".", "-")}"></a>')
             out.append(f"### {sid} {title}")
             continue
-        if current is not None:
-            current[3].append(line)
+        if sections:
+            sections[-1].body.append(line)
         out.append(line)
     return out, sections, chapters
 
 
-def anchor(sid):
+def anchor(sid: str) -> str:
+    """The link target of a section id."""
     if "." not in sid:
         return "#ch-" + sid.lower()
     return "#s-" + sid.lower().replace(".", "-")
 
 
-def build_toc(sections, chapters):
+def build_toc(sections: list[Section], chapters: list[Chapter]) -> list[str]:
+    """The lines of the Contents list."""
     rows = [TOC_START, "", "## Contents", ""]
     for key, title in chapters:
         rows.append(f"- [{title}](#ch-{key.lower()})")
@@ -264,18 +285,28 @@ def build_toc(sections, chapters):
     return rows
 
 
-def sort_key(sid):
+def sort_key(sid: str) -> tuple[int, int]:
+    """Book order of a section id: preface first, appendix last."""
     chap, _, n = sid.partition(".")
     order = -1 if chap == "P" else (99 if chap == "A" else int(chap))
     return (order, int(n or 0))
 
 
-def index_sort_key(term):
+def index_sort_key(term: str) -> str:
+    """The term without backticks and punctuation, for sorting."""
     return re.sub(r"[^a-z0-9 ]", "", term.lower())
 
 
-def build_index(sections, report=False):
-    known = {s[0] for s in sections}
+def find_term(pattern: str, sections: list[Section]) -> list[str]:
+    """The ids of the sections whose title or text matches."""
+    rx = re.compile(pattern, re.I)
+    return [s.sid for s in sections if s.sid not in NO_SEARCH
+            and (rx.search(s.title) or rx.search("\n".join(s.body)))]
+
+
+def find_entries(sections: list[Section], report: bool) -> list[tuple[str, list[str]]]:
+    """(term, section ids) of every index entry, sorted by term."""
+    known = {s.sid for s in sections}
     entries = []
     for term, pattern, fixed in INDEX_TERMS:
         if fixed:
@@ -284,10 +315,7 @@ def build_index(sections, report=False):
                 sys.exit(f"index term {term!r}: unknown sections {bad}")
             hits = fixed
         else:
-            rx = re.compile(pattern, re.I)
-            hits = [sid for sid, title, _, body in sections
-                    if sid not in NO_SEARCH
-                    and (rx.search(title) or rx.search("\n".join(body)))]
+            hits = find_term(pattern or "", sections)
             if report:
                 flag = ("  <-- no hits" if not hits else
                         "  <-- noisy" if len(hits) > NOISY else "")
@@ -297,11 +325,16 @@ def build_index(sections, report=False):
         entries.append((term, sorted(set(hits), key=sort_key)))
 
     entries.sort(key=lambda e: index_sort_key(e[0]))
+    return entries
+
+
+def build_index(entries: list[tuple[str, list[str]]]) -> list[str]:
+    """The lines of the Index."""
     rows = [INDEX_START, "", '<a id="index"></a>', "## Index", "",
             "Numbers are section numbers: 7.5 is Chapter 7, section 5. "
             "A bare number such as 15 is the opening of that chapter; "
             "P is the preface and A the appendix.", ""]
-    letter = None
+    letter = ""
     for term, hits in entries:
         first = index_sort_key(term)[:1].upper()
         first = first if first.isalpha() else "#"
@@ -313,20 +346,22 @@ def build_index(sections, report=False):
     return rows
 
 
-def main():
+def main() -> None:
+    """Rebuild the book in place, or only report with --report."""
     report = "--report" in sys.argv
-    text = strip_generated(BOOK.read_text())
+    text = strip_generated(BOOK.read_text(encoding="utf-8"))
     lines = text.rstrip("\n").split("\n")
     body, sections, chapters = number_sections(lines)
 
     # Contents go after the title and byline, before the first chapter.
     head_end = next(i for i, l in enumerate(body) if l.startswith("<a id=\"ch-"))
     toc = build_toc(sections, chapters)
-    index = build_index(sections, report)
+    entries = find_entries(sections, report)
     if report:
         return
+    index = build_index(entries)
     out = body[:head_end] + toc + body[head_end:] + ["", ""] + index
-    BOOK.write_text("\n".join(out) + "\n")
+    BOOK.write_text("\n".join(out) + "\n", encoding="utf-8")
     print(f"{len(chapters)} chapters, "
           f"{sum(1 for s in sections if '.' in s[0])} sections, "
           f"{sum(1 for l in index if l.startswith('- '))} index entries")

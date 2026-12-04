@@ -105,6 +105,9 @@ python3 tools/console.py
 # Run the host-native test suites (no hardware required)
 ./build tests
 
+# Check the Python code with pylint and mypy
+./build lint
+
 # On-device WiFi/BT scan test (pico_w / pico2_w; see docs/testing.md)
 ./build wifi            # then flash a picowos*/pico2wos* image from kits/
 python3 tools/scantest.py
@@ -398,7 +401,7 @@ Parses the linker map produced by every build and prints an SRAM usage breakdown
 ```bash
 python3 tools/mem_report.py builds/pico/src/picoos_D-v0.3.9.elf.map        # positional path
 python3 tools/mem_report.py --map builds/pico/src/picoos_D-v0.3.9.elf.map  # named option
-python3 tools/mem_report.py --brief                             # one-line summary (uses default path)
+python3 tools/mem_report.py --brief                             # one-line summary of the newest map in builds/
 ```
 
 ### `tools/scantest.py`

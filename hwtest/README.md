@@ -44,7 +44,7 @@ The tests create files named `hwt_*.txt` and delete them afterwards. A
 |------|------------|
 | `run.py` | Runner: picks and flashes the kit, connects, runs `test_*.py`, prints a summary |
 | `pico.py` | `Pico`: flash, connect/reconnect, `cmd()`, `expect()`, parsed `threads()`/`ps()` |
-| `harness.py` | `check()`, `@requires(...)`, the `Context` each test gets |
+| `harness.py` | `check()`, `@requires(...)`, `run_device_test()`, the `Context` each test gets |
 | `test_00_smoke.py` | Version matches the kit, commands present, core threads running; a too-long network name is refused (#47); with `HWTEST_SSID`/`HWTEST_PASSWORD` set, a scan keeps the connection (#49; the log shows the password) |
 | `test_10_fs.py` | `fs write`/`append`/`cat`/`rm`, multi-line write, a file surviving `reboot`, over-long names refused (#7), truncation surviving a reboot (#18), a full-length line keeping its newline (#39), other fds during a write and after a delete (#31, #8) |
 | `test_15_upload.py` | `console.py --upload`: a file arrives unchanged, what the shell cannot store is refused, and a refused upload runs nothing (#50) |
@@ -161,13 +161,16 @@ Add a function `test_<name>(ctx)` to a `test_NN_<area>.py` file. Files run in
 name order, and tests within a file run in source order.
 
 ```python
-from harness import check, requires
+from harness import Context, check, requires
 
 @requires("wifi")                      # skipped on kits without WiFi
-def test_wifi_status(ctx):
+def test_wifi_status(ctx: Context) -> None:
     out = ctx.pico.cmd("wifi status")
     check("WiFi state:" in out, "wifi status answers")
 ```
+
+`run_device_test(ctx.pico, mode)` runs a self-checking `hwtest` mode and fails
+unless it says PASS. Run `./build lint` after a change: pylint and mypy must pass.
 
 `ctx` carries `pico`, `kit`, `version`, `board`, `variant` and `features`
 (`wifi`, `bt`, `display`, `led`, and `slow` with `--slow`), and

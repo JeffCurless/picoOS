@@ -3,33 +3,37 @@ console.py --upload (#50): a file arrives unchanged or not at all, the exit
 status says which, and its text never runs as shell commands.
 """
 
+from __future__ import annotations
+
 import os
 import subprocess
 import sys
 import tempfile
 
-from harness import check
+from harness import Context, check
+from pico import Pico
 
 CONSOLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "console.py")
 F = "hwt_up.txt"
 
 
-def _upload(p, content: bytes, dest: str):
+def _upload(p: Pico, content: bytes, dest: str) -> tuple[int, str]:
     """Run console.py --upload on our port; returns (exit status, output)."""
-    port = p.ser.port
+    port = p.device
     with tempfile.NamedTemporaryFile() as f:
         f.write(content)
         f.flush()
         p.close()
         try:
             r = subprocess.run([sys.executable, CONSOLE, "--port", port, "--upload", f.name, dest],
-                               capture_output=True, text=True, timeout=120)
+                               capture_output=True, text=True, timeout=120,
+                               check=False)
         finally:
             p.connect()
     return r.returncode, r.stdout + r.stderr
 
 
-def test_upload_is_exact(ctx):
+def test_upload_is_exact(ctx: Context) -> None:
     p = ctx.pico
     body = [f"row {i}: > pico> \\ ' \" # {'x' * (i % 90)}" for i in range(50)]
     body += ["", "  indented, and spaces at the end  ", "y" * 127, "..", " ."]
@@ -51,7 +55,7 @@ def test_upload_is_exact(ctx):
         p.cmd(f"rm {F}")
 
 
-def test_upload_refuses_what_cannot_be_stored(ctx):
+def test_upload_refuses_what_cannot_be_stored(ctx: Context) -> None:
     p = ctx.pico
     for what, content, dest in (("a space in the name", b"rm x\n", "my file"),
                                 ("a long name", b"rm x\n", "n" * 16),
@@ -66,7 +70,7 @@ def test_upload_refuses_what_cannot_be_stored(ctx):
     check(F not in names and "my" not in names.split(), f"no file was made: {names!r}")
 
 
-def test_refused_upload_runs_nothing(ctx):
+def test_refused_upload_runs_nothing(ctx: Context) -> None:
     """Another app holds the only write buffer, so `fs write` cannot open the
     file.  The text must not reach the shell: here it would make a file."""
     p = ctx.pico
