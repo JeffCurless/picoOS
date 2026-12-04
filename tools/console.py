@@ -24,6 +24,8 @@ Dependencies
   pip install pyserial
 """
 
+from __future__ import annotations
+
 import argparse
 import sys
 import os
@@ -34,6 +36,7 @@ import threading
 import time
 import tty
 import termios
+from typing import Union
 
 try:
     import serial
@@ -62,24 +65,23 @@ DEFAULT_BAUD = 115200
 # Port detection
 # ---------------------------------------------------------------------------
 
-def find_pico_port():
+def find_pico_port() -> str | None:
     """Scan connected serial ports and return the first one that looks like
     a Raspberry Pi Pico USB CDC device.  Returns None if not found."""
     ports = list(serial.tools.list_ports.comports())
     for port in ports:
-        vid = getattr(port, "vid", None)
-        pid = getattr(port, "pid", None)
-        if vid == PICO_USB_VID and pid in PICO_USB_PIDS:
+        if port.vid == PICO_USB_VID and port.pid in PICO_USB_PIDS:
             return port.device
-        # Fall back to description matching for systems that do not expose
-        # the VID/PID through the port info object.
+    # Fall back to the description, but only for a port that does not say
+    # what it is: a debug probe ("Picoprobe") has "pico" in its name too.
+    for port in ports:
         desc = (port.description or "").lower()
-        if "pico" in desc or "rp2040" in desc or "rp2350" in desc:
+        if port.vid is None and ("pico" in desc or "rp2040" in desc or "rp2350" in desc):
             return port.device
     return None
 
 
-def list_serial_ports():
+def list_serial_ports() -> None:
     """Print all detected serial ports."""
     ports = list(serial.tools.list_ports.comports())
     if not ports:
@@ -123,7 +125,7 @@ class TcpSerial:
             raise serial.SerialException(str(e)) from e
         self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
-    def _fill(self, timeout: float):
+    def _fill(self, timeout: float) -> None:
         try:
             if select.select([self._sock], [], [], timeout)[0]:
                 data = self._sock.recv(4096)
@@ -135,30 +137,43 @@ class TcpSerial:
 
     @property
     def in_waiting(self) -> int:
+        """Bytes that read() can return at once."""
         if not self._buf:
             self._fill(0)
         return len(self._buf)
 
     def read(self, size: int = 1) -> bytes:
+        """Up to size bytes; empty if none arrive within the timeout."""
         if not self._buf:
             self._fill(self._timeout)
         data, self._buf = self._buf[:size], self._buf[size:]
         return data
 
-    def write(self, data: bytes):
+    def write(self, data: bytes) -> None:
+        """Send all of data."""
         try:
             self._sock.sendall(data)
         except OSError as e:
             raise serial.SerialException(str(e)) from e
 
-    def flush(self):
-        pass
+    def flush(self) -> None:
+        """Nothing to do: write() has handed everything to the network."""
 
-    def close(self):
+    def reset_input_buffer(self) -> None:
+        """Drop what has arrived and was not read."""
+        while self.in_waiting:
+            self._buf = b""
+
+    def close(self) -> None:
+        """Close the connection."""
         self._sock.close()
 
 
-def open_port(port: str, baud: int):
+Connection = Union[serial.Serial, TcpSerial]
+
+
+def open_port(port: str, baud: int) -> Connection:
+    """Open a serial device, or a tcp:// address.  Raises SerialException."""
     if port.startswith(TCP_PREFIX):
         return TcpSerial(port)
     # exclusive=True takes an flock on the device so a second console (another
@@ -172,16 +187,19 @@ def open_port(port: str, baud: int):
 # ---------------------------------------------------------------------------
 
 class Tee:
-    """Writes data to both a file and an optional second stream."""
+    """The --log file: each write reaches the disk at once."""
 
-    def __init__(self, path):
-        self._file = open(path, "ab")  # append, binary
+    def __init__(self, path: str):
+        # Open for as long as the Tee is; close() closes it.
+        self._file = open(path, "ab")  # pylint: disable=consider-using-with
 
-    def write(self, data: bytes):
+    def write(self, data: bytes) -> None:
+        """Append data to the file."""
         self._file.write(data)
         self._file.flush()
 
-    def close(self):
+    def close(self) -> None:
+        """Close the file."""
         self._file.close()
 
 
@@ -189,19 +207,20 @@ class Tee:
 # Background reader thread
 # ---------------------------------------------------------------------------
 
-def reader_thread(ser: serial.Serial, tee: "Tee | None", stop_event: threading.Event,
-                  disconnected: "threading.Event | None" = None):
+def reader_thread(ser: Connection, tee: Tee | None, stop_event: threading.Event,
+                  disconnected: threading.Event | None = None) -> None:
     """Continuously read bytes from the serial port and print them to stdout.
     Also writes to the log file if a Tee is provided.
-    Sets *disconnected* if the port disappears unexpectedly.
+    Sets *disconnected* when it ends, whatever the reason, so that the main
+    thread never waits for a reader that is gone.
 
     Uses ser.read(ser.in_waiting or 1) which blocks up to ser.timeout seconds
     when no data is queued.  This is more reliable than polling in_waiting
     because some CDC implementations (e.g. RP2350) may not pre-populate
     in_waiting before the first read call.
     """
-    while not stop_event.is_set():
-        try:
+    try:
+        while not stop_event.is_set():
             data = ser.read(ser.in_waiting or 1)
             if data:
                 text = data.decode("utf-8", errors="replace")
@@ -209,33 +228,39 @@ def reader_thread(ser: serial.Serial, tee: "Tee | None", stop_event: threading.E
                 sys.stdout.flush()
                 if tee:
                     tee.write(data)
-        except serial.SerialException:
-            if disconnected:
-                disconnected.set()
-            break
-        except Exception:
-            if disconnected:
-                disconnected.set()
-            break
+    except (OSError, TypeError, ValueError, termios.error):
+        pass    # the port is gone, or was closed while we read from it
+    finally:
+        if disconnected:
+            disconnected.set()
 
 
 # ---------------------------------------------------------------------------
 # Interactive mode
 # ---------------------------------------------------------------------------
 
-def _wait_for_connection(port: "str | None", baud: int, stdin_fd: int,
-                         poll_interval: float = 0.5,
-                         quit_event: "threading.Event | None" = None) -> "serial.Serial | None":
-    """Block until the Pico port is available, then return an open Serial.
+def _read_key(fd: int) -> bytes:
+    """One byte from the raw terminal, or b"" for "stop": Ctrl-C, or the
+    terminal is gone.  A terminal that is gone always reads as ready, so a
+    caller that carried on would loop at full speed."""
+    try:
+        ch = os.read(fd, 1)
+    except OSError:
+        return b""
+    return b"" if ch == b"\x03" else ch
 
-    Returns None if the user presses Ctrl-C (\\x03) while waiting.
+
+def _wait_for_connection(port: str | None, baud: int, stdin_fd: int,
+                         poll_interval: float = 0.5) -> Connection | None:
+    """Block until the Pico port is available, then return it open.
+
+    Returns None if the user presses Ctrl-C (\\x03) while waiting, or if the
+    terminal is gone.
     Uses select() directly on the raw stdin fd so Ctrl-C is detected even
     in raw terminal mode, where SIGINT is suppressed.
     """
     busy_reported = False
     while True:
-        if quit_event and quit_event.is_set():
-            return None
         p = port or find_pico_port()
         if p:
             try:
@@ -256,16 +281,39 @@ def _wait_for_connection(port: "str | None", baud: int, stdin_fd: int,
         while time.monotonic() < deadline:
             remaining = deadline - time.monotonic()
             r, _, _ = select.select([stdin_fd], [], [], min(remaining, 0.1))
-            if r:
-                ch = os.read(stdin_fd, 1)
-                if ch == b'\x03':  # Ctrl-C in raw mode
-                    if quit_event:
-                        quit_event.set()
-                    return None
+            if r and not _read_key(stdin_fd):
+                return None
 
 
-def interactive_mode(port: "str | None", baud: int, tee: "Tee | None",
-                     debug: bool = False):
+def _forward_keys(fd: int, ser: Connection, tee: Tee | None,
+                  disconnected: threading.Event, debug: bool) -> bool:
+    """Send what is typed until the user quits (True) or the port goes away
+    (False)."""
+    while not disconnected.is_set():
+        r, _, _ = select.select([fd], [], [], 0.2)
+        if not r:
+            continue
+        ch = _read_key(fd)
+        if not ch:
+            return True
+        # Map bare \n → \r so the Pico shell sees Enter correctly.
+        if ch == b'\n':
+            ch = b'\r'
+        try:
+            if debug:
+                sys.stderr.write(f"[tx] {ch!r}\r\n")
+                sys.stderr.flush()
+            ser.write(ch)
+            ser.flush()
+            if tee:
+                tee.write(ch)
+        except serial.SerialException:
+            break
+    return False
+
+
+def interactive_mode(port: str | None, baud: int, tee: Tee | None,
+                     debug: bool = False) -> None:
     """Forward keystrokes to the Pico in raw terminal mode.
 
     Automatically reconnects when the Pico reboots or is briefly unplugged.
@@ -280,10 +328,8 @@ def interactive_mode(port: "str | None", baud: int, tee: "Tee | None",
     try:
         tty.setraw(fd)
 
-        quit_event = threading.Event()
-
         while True:  # outer reconnect loop
-            ser = _wait_for_connection(port, baud, fd, quit_event=quit_event)
+            ser = _wait_for_connection(port, baud, fd)
             if ser is None:  # Ctrl-C pressed during reconnect wait
                 break
             sys.stdout.write(f"\r\n[console] Connected ({ser.port}).  "
@@ -297,31 +343,7 @@ def interactive_mode(port: "str | None", baud: int, tee: "Tee | None",
                                  daemon=True)
             t.start()
 
-            user_quit = False
-            while not disconnected.is_set():
-                r, _, _ = select.select([fd], [], [], 0.2)
-                if not r:
-                    continue
-                # os.read bypasses Python's buffered I/O so raw-mode keystrokes
-                # are always delivered immediately after select() signals ready.
-                ch = os.read(fd, 1)
-                if not ch or ch == b'\x03':  # Ctrl-C
-                    user_quit = True
-                    quit_event.set()
-                    break
-                # Map bare \n → \r so the Pico shell sees Enter correctly.
-                if ch == b'\n':
-                    ch = b'\r'
-                try:
-                    if debug:
-                        sys.stderr.write(f"[tx] {ch!r}\r\n")
-                        sys.stderr.flush()
-                    ser.write(ch)
-                    ser.flush()
-                    if tee:
-                        tee.write(ch)
-                except serial.SerialException:
-                    break
+            user_quit = _forward_keys(fd, ser, tee, disconnected, debug)
 
             stop_event.set()
             t.join(timeout=1.0)
@@ -354,7 +376,7 @@ class UploadError(Exception):
     """The upload cannot start, or the board did not answer as expected."""
 
 
-def _upload_lines(content: bytes, remote_name: str) -> "list[str]":
+def _upload_lines(content: bytes, remote_name: str) -> list[str]:
     """Check that the shell can store this file unchanged, and split it into
     lines.  The shell drops what it cannot take without saying so."""
     if not 1 <= len(remote_name) <= NAME_MAX or \
@@ -389,15 +411,16 @@ def _upload_lines(content: bytes, remote_name: str) -> "list[str]":
 class _Shell:
     """Sends lines to the shell, each only after the answer to the last one."""
 
-    def __init__(self, ser):
+    def __init__(self, ser: Connection):
         self.ser = ser
         self.buf = ""           # received, not used yet (no CRs)
 
-    def send(self, text: str):
+    def send(self, text: str) -> None:
+        """Send text as it is; end a line with \\r."""
         self.ser.write(text.encode("ascii"))
         self.ser.flush()
 
-    def wait(self, pattern: str, what: str, timeout: float = STEP_TIMEOUT) -> re.Match:
+    def wait(self, pattern: str, what: str, timeout: float = STEP_TIMEOUT) -> re.Match[str]:
         """Wait for pattern; drop everything up to its end."""
         deadline = time.monotonic() + timeout
         while True:
@@ -410,7 +433,7 @@ class _Shell:
             data = self.ser.read(self.ser.in_waiting or 1)
             self.buf += data.decode("utf-8", errors="replace").replace("\r", "")
 
-    def sync(self):
+    def sync(self) -> None:
         """Get to an idle prompt.  Erase what may be half typed, then send a
         word that is no command: its error shows that the shell, and not an
         app or an unfinished `fs write`, reads what we send."""
@@ -426,7 +449,7 @@ class _Shell:
                     raise
 
 
-def _upload(sh: _Shell, lines: "list[str]", name: str) -> int:
+def _upload(sh: _Shell, lines: list[str], name: str) -> int:
     """Write the file and return its size as the board reports it."""
     sh.sync()
     sh.send(f"fs write {name}\r")
@@ -459,7 +482,7 @@ def _upload(sh: _Shell, lines: "list[str]", name: str) -> int:
     return int(wrote.group(1))
 
 
-def upload_file(ser: serial.Serial, local_path: str, remote_name: str) -> bool:
+def upload_file(ser: Connection, local_path: str, remote_name: str) -> bool:
     """Upload a local text file to the Pico filesystem with `fs write`.
     Returns True only if the board reports that it stored every byte."""
     remote_name = os.path.basename(remote_name)
@@ -486,7 +509,7 @@ def upload_file(ser: serial.Serial, local_path: str, remote_name: str) -> bool:
 # Connection helper
 # ---------------------------------------------------------------------------
 
-def open_connection(port: "str | None", baud: int) -> serial.Serial:
+def open_connection(port: str | None, baud: int) -> Connection:
     """Open a serial connection to the Pico, auto-detecting the port if
     port is None.  Exits the program on failure."""
     if port is None:
@@ -524,12 +547,12 @@ def open_connection(port: "str | None", baud: int) -> serial.Serial:
 # Device info
 # ---------------------------------------------------------------------------
 
-def print_device_info(port_device: str):
-    """Print info about the device on the given port."""
+def print_device_info(port_device: str | None) -> None:
+    """Print info about the device on the given port, if USB knows it."""
     ports = list(serial.tools.list_ports.comports())
     for p in ports:
         if p.device == port_device:
-            print(f"[console] Device info:")
+            print("[console] Device info:")
             print(f"           Port        : {p.device}")
             print(f"           Description : {p.description}")
             if p.vid is not None:
@@ -546,6 +569,7 @@ def print_device_info(port_device: str):
 # ---------------------------------------------------------------------------
 
 def build_arg_parser() -> argparse.ArgumentParser:
+    """The command line; see the top of this file."""
     parser = argparse.ArgumentParser(
         description="picoOS Console — host-side terminal companion",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -602,6 +626,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 # ---------------------------------------------------------------------------
 
 def main() -> int:
+    """Returns the exit status: 1 if an upload failed or nothing could start."""
     parser = build_arg_parser()
     args = parser.parse_args()
     if args.host:
@@ -612,6 +637,11 @@ def main() -> int:
     if args.list_ports:
         list_serial_ports()
         return 0
+
+    if not args.upload and not sys.stdin.isatty():
+        print("ERROR: the interactive console needs a terminal as its input.",
+              file=sys.stderr)
+        return 1
 
     tee = None
     if args.log:

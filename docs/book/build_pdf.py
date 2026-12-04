@@ -18,23 +18,23 @@ The converter handles only the Markdown this book uses: headings, paragraphs,
 indentation), pipe tables, fenced code blocks and the one figure.
 """
 
+from __future__ import annotations
+
 import argparse
 import datetime
-import importlib.util
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Callable, Dict, List, Tuple
+
+# Reuse the Markdown tooling so the two indexes cannot drift apart.
+import build_toc_index as toc
 
 HERE = Path(__file__).resolve().parent
 OUT_DIR = HERE / "latex"
 STEM = "learning-operating-systems-with-picoos"
-
-# Reuse the Markdown tooling so the two indexes cannot drift apart.
-_spec = importlib.util.spec_from_file_location("toc", HERE / "build_toc_index.py")
-toc = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(toc)
 
 # Page geometry per paper size. inner > outer leaves room for the binding.
 PAPERS = {
@@ -43,6 +43,13 @@ PAPERS = {
            "top=0.75in, bottom=0.8in",
 }
 BASE_FONT = {"letter": "11pt", "6x9": "10pt"}
+
+# Section id -> {line number, or START for the section's start: index labels}
+IndexPlan = Dict[str, Dict[int, List[str]]]
+START = -1
+# The \index commands for a line of the section being rendered.
+Marks = Callable[[int], str]
+Row = Tuple[int, List[str]]             # a table row: line number, cells
 
 # ---------------------------------------------------------------------------
 # Inline Markdown -> LaTeX
@@ -55,11 +62,12 @@ _TEX_SPECIAL = {
 }
 
 
-def tex_escape(s):
+def tex_escape(s: str) -> str:
+    """Escape the characters that mean something to LaTeX."""
     return "".join(_TEX_SPECIAL.get(c, c) for c in s)
 
 
-def code_escape(s):
+def code_escape(s: str) -> str:
     """Escape text for \\code{}, allowing line breaks after _ / . in names."""
     out = []
     for c in s:
@@ -69,24 +77,25 @@ def code_escape(s):
     return "".join(out)
 
 
-def smart_quotes(s):
+def smart_quotes(s: str) -> str:
+    """Turn straight quotes into opening and closing ones."""
     s = re.sub(r'(^|[\s(\[{—–-])"', "\\1\u201c", s)
     s = s.replace('"', "\u201d")
     s = re.sub(r"(^|[\s(\[{—–-])'", "\\1\u2018", s)
     return s.replace("'", "\u2019")
 
 
-def md_inline(s):
+def md_inline(s: str) -> str:
     """Convert one line of inline Markdown to LaTeX."""
-    slots = []
+    slots: list[str] = []
 
-    def keep(tex):
+    def keep(tex: str) -> str:
         slots.append(tex)
         return f"\x00{len(slots) - 1}\x00"
 
     s = re.sub(r"`([^`]+)`", lambda m: keep(r"\code{" + code_escape(m.group(1)) + "}"), s)
 
-    def link(m):
+    def link(m: re.Match[str]) -> str:
         return keep(r"\href{" + m.group(2).replace("%", r"\%").replace("#", r"\#")
                     + "}{" + emphasis(smart_quotes(tex_escape(m.group(1)))) + "}")
 
@@ -98,18 +107,20 @@ def md_inline(s):
     return s
 
 
-def emphasis(s):
+def emphasis(s: str) -> str:
+    """Convert **bold** and *italic*."""
     s = re.sub(r"\*\*(.+?)\*\*", r"\\textbf{\1}", s)
     return re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"\\emph{\1}", s)
 
 
-def plain(s):
+def plain(s: str) -> str:
     """A heading as plain text, for PDF bookmarks."""
     s = re.sub(r"\\(.)", r"\1", s).replace("`", "")
     return tex_escape(s)
 
 
-def heading(cmd, title):
+def heading(cmd: str, title: str) -> str:
+    """A \\chapter or \\section with a plain title for the PDF bookmarks."""
     return f"\\{cmd}{{\\texorpdfstring{{{md_inline(title)}}}{{{plain(title)}}}}}"
 
 
@@ -117,38 +128,44 @@ def heading(cmd, title):
 # Index entries
 # ---------------------------------------------------------------------------
 
-def mi_quote(s):
+def mi_quote(s: str) -> str:
     """Quote makeindex's special characters."""
     return re.sub(r'([!@|"])', r'"\1', s)
 
 
-def index_cmd(label):
+def index_cmd(label: str) -> str:
+    """The \\index command for a term."""
     key = toc.index_sort_key(label) or label
     return r"\index{" + mi_quote(key) + "@" + mi_quote(md_inline(label)) + "}"
 
 
-def plan_index(sections):
-    """Map each section id to {line number or 'start': [labels]}.
+def plan_index(sections: list[toc.Section]) -> IndexPlan:
+    """Decide on which line of which section each index term goes.
 
     A searched term is placed on the first body line that matches (the
     section start if only the title matched). A term with a fixed list of
     sections is placed at the start of each of them.
     """
-    plan = {}
+    plan: IndexPlan = {}
+
+    def add(sid: str, where: int, label: str) -> None:
+        plan.setdefault(sid, {}).setdefault(where, []).append(label)
+
     for label, pattern, fixed in toc.INDEX_TERMS:
-        rx = re.compile(pattern, re.I) if pattern else None
-        for sid, title, _, body in sections:
-            if fixed:
-                if sid in fixed:
-                    plan.setdefault(sid, {}).setdefault("start", []).append(label)
+        if fixed:
+            for s in sections:
+                if s.sid in fixed:
+                    add(s.sid, START, label)
+            continue
+        rx = re.compile(pattern or "", re.I)
+        for s in sections:
+            if s.sid in toc.NO_SEARCH:
                 continue
-            if sid in toc.NO_SEARCH:
-                continue
-            where = next((i for i, l in enumerate(body) if rx.search(l)), None)
-            if where is None and rx.search(title):
-                where = "start"
+            where = next((i for i, l in enumerate(s.body) if rx.search(l)), None)
             if where is not None:
-                plan.setdefault(sid, {}).setdefault(where, []).append(label)
+                add(s.sid, where, label)
+            elif rx.search(s.title):
+                add(s.sid, START, label)
     return plan
 
 
@@ -159,7 +176,7 @@ def plan_index(sections):
 ITEM_RX = re.compile(r"^(\s*)([-*]|\d+\.)\s+(.*)$")
 
 
-def split_row(line):
+def split_row(line: str) -> list[str]:
     """Split a pipe-table row, ignoring | inside `code`."""
     cells, cur, in_code = [], "", False
     for c in line.strip().strip("|"):
@@ -174,8 +191,8 @@ def split_row(line):
     return cells
 
 
-def render_table(rows, marks):
-    """rows: list of (line number, cells); the second row is the rule.
+def render_table(rows: list[Row], marks: Marks) -> list[str]:
+    """Render a table whose second row is the rule.
 
     Index entries for the rows are placed just before the table: inside a
     cell, \\index is written differently than in running text, so makeindex
@@ -189,7 +206,7 @@ def render_table(rows, marks):
     if "Y" not in spec:
         spec[width.index(max(width))] = "Y"
 
-    def row(n, cells, bold=False):
+    def row(cells: list[str], bold: bool = False) -> str:
         cells = cells + [""] * (ncol - len(cells))
         tex = [md_inline(c) for c in cells]
         if bold:
@@ -199,9 +216,9 @@ def render_table(rows, marks):
     pre = "".join(marks(n) for n, _ in rows)
     out = [pre + "%"] if pre else []
     out += [r"\begin{small}", r"\begin{xltabular}{\linewidth}{@{}"
-           + " ".join(spec) + "@{}}", r"\toprule", row(*header, bold=True),
+           + " ".join(spec) + "@{}}", r"\toprule", row(header[1], bold=True),
            r"\midrule", r"\endhead", r"\bottomrule", r"\endlastfoot"]
-    out += [row(n, cells) for n, cells in body]
+    out += [row(cells) for _, cells in body]
     out += [r"\end{xltabular}", r"\end{small}", ""]
     return out
 
@@ -209,7 +226,7 @@ def render_table(rows, marks):
 FIGURES = {"thread-states.svg": "thread-states"}
 
 
-def thread_states_tikz():
+def thread_states_tikz() -> list[str]:
     """The thread-state diagram, redrawn from thread-states.svg in TikZ.
 
     Coordinates are the SVG's (pixels, y down) so the two stay comparable.
@@ -248,8 +265,11 @@ def thread_states_tikz():
     return out
 
 
-def render_figure(line):
+def render_figure(line: str) -> list[str]:
+    """Render an image line, with its alt text up to ":" as the caption."""
     m = re.match(r"!\[([^\]]*)\]\(([^)]+)\)", line)
+    if not m:
+        sys.exit(f"cannot read the figure {line!r}")
     alt, src = m.groups()
     if src not in FIGURES:
         sys.exit(f"no LaTeX version of figure {src}; add one to FIGURES")
@@ -258,63 +278,81 @@ def render_figure(line):
             + [r"\caption{" + md_inline(caption) + "}", r"\end{figure}", ""])
 
 
-def render_body(lines, marks_for):
+# Each render_* below starts at line i of a section and returns the LaTeX of
+# one block and the number of the line after it.
+
+def render_code(lines: list[str], i: int, marks_for: Marks) -> tuple[list[str], int]:
+    """Render a fenced code block, with its index entries just before it."""
+    end = i + 1
+    while not lines[end].startswith("```"):
+        end += 1
+    pre = "".join(marks_for(k) for k in range(i, end + 1))
+    out = [pre + "%"] if pre else []
+    out += [r"\begin{Verbatim}"] + lines[i + 1:end] + [r"\end{Verbatim}", ""]
+    return out, end + 1
+
+
+def render_list(lines: list[str], i: int, marks_for: Marks) -> tuple[list[str], int]:
+    """Render a bullet or numbered list and the lists nested in it."""
+    out: list[str] = []
+    stack: list[tuple[int, str]] = []       # the open lists: indent, environment
+    while i < len(lines):
+        m = ITEM_RX.match(lines[i])
+        if not m:
+            break
+        indent = len(m.group(1))
+        kind = "itemize" if m.group(2) in "-*" else "enumerate"
+        while stack and indent < stack[-1][0]:
+            out.append(r"\end{%s}" % stack.pop()[1])
+        if stack and indent == stack[-1][0] and kind != stack[-1][1]:
+            out.append(r"\end{%s}" % stack.pop()[1])
+        if not stack or indent > stack[-1][0]:
+            opt = "[label=\\arabic*.]" if kind == "enumerate" else ""
+            out.append(r"\begin{%s}%s" % (kind, opt))
+            stack.append((indent, kind))
+        out.append(r"\item " + marks_for(i) + md_inline(m.group(3)))
+        i += 1
+    while stack:
+        out.append(r"\end{%s}" % stack.pop()[1])
+    return out + [""], i
+
+
+def render_paragraph(lines: list[str], i: int, marks_for: Marks) -> tuple[list[str], int]:
+    """Render the lines up to the next blank line or other block."""
+    para = []
+    while (i < len(lines) and lines[i].strip() and not lines[i].startswith(("```", "|", "!["))
+           and not ITEM_RX.match(lines[i])):
+        para.append(marks_for(i) + md_inline(lines[i].strip()))
+        i += 1
+    text = " ".join(para)
+    return [r"\leavevmode" + text if text.startswith(r"\index") else text, ""], i
+
+
+def render_body(lines: list[str], marks_for: Marks) -> list[str]:
     """Render the lines of one section. marks_for(n) returns \\index cmds."""
-    out, i = [], 0
+    out: list[str] = []
+    i = 0
     while i < len(lines):
         line = lines[i]
+        block: list[str] = []
         if not line.strip():
             i += 1
-            continue
-        if line.startswith("```"):
-            j = i + 1
-            while not lines[j].startswith("```"):
-                j += 1
-            pre = "".join(marks_for(k) for k in range(i, j + 1))
-            if pre:
-                out.append(pre + "%")
-            out.append(r"\begin{Verbatim}")
-            out += lines[i + 1:j]
-            out += [r"\end{Verbatim}", ""]
-            i = j + 1
-            continue
-        if line.startswith("|"):
+        elif line.startswith("```"):
+            block, i = render_code(lines, i, marks_for)
+        elif line.startswith("|"):
             rows = []
             while i < len(lines) and lines[i].startswith("|"):
                 rows.append((i, split_row(lines[i])))
                 i += 1
-            out += render_table(rows, marks_for)
-            continue
-        if line.startswith("!["):
-            out += render_figure(line)
+            block = render_table(rows, marks_for)
+        elif line.startswith("!["):
+            block = render_figure(line)
             i += 1
-            continue
-        if ITEM_RX.match(line):
-            stack = []
-            while i < len(lines) and ITEM_RX.match(lines[i]):
-                ind, mark, text = ITEM_RX.match(lines[i]).groups()
-                kind = "itemize" if mark in "-*" else "enumerate"
-                while stack and len(ind) < stack[-1][0]:
-                    out.append(r"\end{%s}" % stack.pop()[1])
-                if stack and len(ind) == stack[-1][0] and kind != stack[-1][1]:
-                    out.append(r"\end{%s}" % stack.pop()[1])
-                if not stack or len(ind) > stack[-1][0]:
-                    opt = "[label=\\arabic*.]" if kind == "enumerate" else ""
-                    out.append(r"\begin{%s}%s" % (kind, opt))
-                    stack.append((len(ind), kind))
-                out.append(r"\item " + marks_for(i) + md_inline(text))
-                i += 1
-            while stack:
-                out.append(r"\end{%s}" % stack.pop()[1])
-            out.append("")
-            continue
-        para = []
-        while (i < len(lines) and lines[i].strip() and not lines[i].startswith(("```", "|", "!["))
-               and not ITEM_RX.match(lines[i])):
-            para.append(marks_for(i) + md_inline(lines[i].strip()))
-            i += 1
-        out += [r"\leavevmode" + " ".join(para) if para[0].startswith(r"\index")
-                else " ".join(para), ""]
+        elif ITEM_RX.match(line):
+            block, i = render_list(lines, i, marks_for)
+        else:
+            block, i = render_paragraph(lines, i, marks_for)
+        out += block
     return out
 
 
@@ -381,7 +419,8 @@ delim_1 ", "
 '''
 
 
-def title_page(title, author, version, when):
+def title_page(title: str, author: str, version: str, when: str) -> list[str]:
+    """The title page and the edition notice behind it."""
     return [
         r"\begin{titlepage}", r"\centering", r"\vspace*{0.25\textheight}",
         r"{\sffamily\bfseries\Huge " + tex_escape(title) + r"\par}",
@@ -398,7 +437,22 @@ def title_page(title, author, version, when):
     ]
 
 
-def convert(md):
+def section_heading(s: toc.Section) -> list[str]:
+    """The heading of a section, or of the chapter that it opens."""
+    if "." in s.sid:
+        if s.chap != "P":
+            return [heading("section", s.title)]
+        title = md_inline(s.title)
+        return [r"\section*{" + title + "}", r"\phantomsection",
+                r"\addcontentsline{toc}{section}{" + title + "}"]
+    if s.chap == "P":
+        return [r"\chapter{Preface}", r"\markboth{Preface}{Preface}"]
+    before = {"A": [r"\appendix"], "1": [r"\mainmatter"]}.get(s.chap, [])
+    return before + [heading("chapter", s.title.split("—", 1)[-1].strip())]
+
+
+def convert(md: str) -> tuple[str, str, list[str]]:
+    """Returns the book's title, its author, and the lines of the document."""
     lines = md.rstrip("\n").split("\n")
     title = lines[0].lstrip("# ").strip()
     byline = lines[2] if len(lines) > 2 else ""
@@ -413,84 +467,73 @@ def convert(md):
                       datetime.date.today().strftime("%B %Y"))
     out += [r"\tableofcontents", ""]
 
-    for sid, stitle, chap, body in sections:
-        marks = plan.get(sid, {})
-        start = "".join(index_cmd(t) for t in marks.get("start", []))
-
-        def marks_for(n, marks=marks):
+    for s in sections:
+        def marks_for(n: int, marks: dict[int, list[str]] = plan.get(s.sid, {})) -> str:
             return "".join(index_cmd(t) for t in marks.get(n, []))
 
-        if "." not in sid:                         # a chapter and its opening
-            if chap == "P":
-                out += [r"\chapter{Preface}", r"\markboth{Preface}{Preface}"]
-            elif chap == "A":
-                out += [r"\appendix",
-                        heading("chapter", stitle.split("—", 1)[-1].strip())]
-            else:
-                if chap == "1":
-                    out.append(r"\mainmatter")
-                out.append(heading("chapter", stitle.split("—", 1)[-1].strip()))
-        elif chap == "P":
-            out += [r"\section*{" + md_inline(stitle) + "}", r"\phantomsection",
-                    r"\addcontentsline{toc}{section}{" + md_inline(stitle) + "}"]
-        else:
-            out.append(heading("section", stitle))
-        if start:
-            out.append(start + "%")
-        out += render_body(body, marks_for)
+        out += section_heading(s)
+        if marks_for(START):
+            out.append(marks_for(START) + "%")
+        out += render_body(s.body, marks_for)
 
     out += [r"\backmatter", r"\printindex", r"\end{document}"]
     return title, author, out
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--paper", choices=PAPERS, default="letter")
-    ap.add_argument("--tex-only", action="store_true",
-                    help="write the .tex file but do not compile it")
-    args = ap.parse_args()
+def run_tool(*cmd: str) -> None:
+    """Run a LaTeX tool in OUT_DIR; exit with the end of its log if it fails."""
+    r = subprocess.run(cmd, cwd=OUT_DIR, capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        log = OUT_DIR / f"{STEM}.log"
+        text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else r.stdout
+        sys.exit(f"{cmd[0]} failed:\n{text[-3000:]}")
 
-    md = toc.strip_generated(toc.BOOK.read_text())
-    title, author, body = convert(md)
-    pre = PREAMBLE % {"fontsize": BASE_FONT[args.paper], "geometry": PAPERS[args.paper],
-                      "title": tex_escape(title), "author": tex_escape(author)}
 
-    OUT_DIR.mkdir(exist_ok=True)
-    tex = OUT_DIR / f"{STEM}.tex"
-    tex.write_text(pre + "\n" + "\n".join(body) + "\n")
-    (OUT_DIR / "picoos.ist").write_text(INDEX_STYLE)
-    print(f"wrote {tex.relative_to(HERE.parent.parent)}")
-    if args.tex_only:
-        return
-
+def compile_pdf(pdf: Path) -> None:
+    """Typeset the .tex file in OUT_DIR and copy the result to pdf."""
     for tool in ("lualatex", "makeindex"):
         if not shutil.which(tool):
             sys.exit(f"{tool} not found; install TeX Live (see docs/book/README.md)")
 
-    def run(*cmd):
-        r = subprocess.run(cmd, cwd=OUT_DIR, capture_output=True, text=True)
-        if r.returncode != 0:
-            log = (OUT_DIR / f"{STEM}.log")
-            tail = log.read_text(errors="replace")[-3000:] if log.exists() else r.stdout[-3000:]
-            sys.exit(f"{cmd[0]} failed:\n{tail}")
+    latex = ("lualatex", "-interaction=nonstopmode", "-halt-on-error", f"{STEM}.tex")
+    makeindex = ("makeindex", "-q", "-s", "picoos.ist", f"{STEM}.idx")
+    run_tool(*latex)                              # 1: write .toc and .idx
+    run_tool(*makeindex)
+    run_tool(*latex)                              # 2: contents and index in place
+    run_tool(*makeindex)
+    run_tool(*latex)                              # 3: page numbers settle
 
-    latex = ("lualatex", "-interaction=nonstopmode", "-halt-on-error", tex.name)
-    run(*latex)                                   # 1: write .toc and .idx
-    run("makeindex", "-q", "-s", "picoos.ist", f"{STEM}.idx")
-    run(*latex)                                   # 2: contents and index in place
-    run("makeindex", "-q", "-s", "picoos.ist", f"{STEM}.idx")
-    run(*latex)                                   # 3: page numbers settle
-
-    suffix = "" if args.paper == "letter" else f"-{args.paper}"
-    pdf = HERE / f"{STEM}{suffix}.pdf"
     shutil.copyfile(OUT_DIR / f"{STEM}.pdf", pdf)
-    log = (OUT_DIR / f"{STEM}.log").read_text(errors="replace")
+    log = (OUT_DIR / f"{STEM}.log").read_text(encoding="utf-8", errors="replace")
     missing = sorted(set(re.findall(r"Missing character: There is no (\S+)", log)))
     pages = re.search(r"Output written on .*?\((\d+) pages", log)
     print(f"wrote {pdf.relative_to(HERE.parent.parent)}"
           + (f" ({pages.group(1)} pages)" if pages else ""))
     if missing:
         print("warning: glyphs missing from the fonts:", " ".join(missing))
+
+
+def main() -> None:
+    """Write the .tex file and, unless --tex-only, typeset it."""
+    ap = argparse.ArgumentParser(description="Typeset the picoOS book as a PDF.")
+    ap.add_argument("--paper", choices=PAPERS, default="letter")
+    ap.add_argument("--tex-only", action="store_true",
+                    help="write the .tex file but do not compile it")
+    args = ap.parse_args()
+
+    md = toc.strip_generated(toc.BOOK.read_text(encoding="utf-8"))
+    title, author, body = convert(md)
+    pre = PREAMBLE % {"fontsize": BASE_FONT[args.paper], "geometry": PAPERS[args.paper],
+                      "title": tex_escape(title), "author": tex_escape(author)}
+
+    OUT_DIR.mkdir(exist_ok=True)
+    tex = OUT_DIR / f"{STEM}.tex"
+    tex.write_text(pre + "\n" + "\n".join(body) + "\n", encoding="utf-8")
+    (OUT_DIR / "picoos.ist").write_text(INDEX_STYLE, encoding="utf-8")
+    print(f"wrote {tex.relative_to(HERE.parent.parent)}")
+    if not args.tex_only:
+        suffix = "" if args.paper == "letter" else f"-{args.paper}"
+        compile_pdf(HERE / f"{STEM}{suffix}.pdf")
 
 
 if __name__ == "__main__":

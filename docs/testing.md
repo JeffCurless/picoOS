@@ -31,6 +31,10 @@ ctest --test-dir build --output-on-failure
 rm -rf builds/tests
 ```
 
+`./build tests` also runs `tests/tools/test_tools.py`, which tests the parts of
+`console.py` and `mem_report.py` that need no board. It is left out if pyserial
+is not installed.
+
 ---
 
 ## How host compilation works
@@ -439,6 +443,44 @@ Before calling `sched_block()`, each `_dbg` variant records on the blocking thre
 | `blk_holder_file` / `blk_holder_line` | Where the holder acquired the lock |
 
 These fields are cleared when the thread is unblocked and re-acquires the lock.
+
+---
+
+## Python checks
+
+```bash
+./build lint
+```
+
+This runs pylint and mypy on all Python code (`tools/`, `hwtest/`, `docs/book/`
+and `tests/tools/`), and fails if either reports anything. The settings are in
+`pyproject.toml`: mypy runs in strict mode, so every function needs types.
+
+To install what it needs:
+
+```bash
+sudo apt install pylint mypy python3-serial python3-pil      # Debian, Raspberry Pi OS
+pip install pylint mypy pyserial types-pyserial pillow       # or in a virtual environment
+```
+
+### Exceptions to pylint
+
+Code should pass without exceptions. These are the only ones, and each has a
+reason. The first is a rule in `pyproject.toml`. The others are `# pylint: disable`
+comments that cover only the lines that need them. pylint also reports a comment
+that is no longer needed (`useless-suppression`).
+
+| Message | Where | Why |
+|---|---|---|
+| `missing-function-docstring` | every `test_*` function | The name says what is checked. Tests that need more explanation have a docstring anyway. Private names (`_name`) are exempt by pylint's own default |
+| `wrong-import-position` | `hwtest/pico.py`, `tests/tools/test_tools.py` | They use modules from `tools/`, which is not a package, so they must add it to `sys.path` before the import. In `pico.py`, `serial` is imported after `console`, which prints how to install pyserial if it is missing |
+| `too-many-instance-attributes` | `Pico` in `hwtest/pico.py` | One object stands for one board: its settings, its port, and the state it shares with the reader thread. Splitting it would only move the attributes |
+| `consider-using-with` | `Tee` in `tools/console.py`, the log in `hwtest/pico.py`, `setUp()` in `tests/tools/test_tools.py` | The file or directory must stay open after the function returns. `close()`, `shutdown()` and `addCleanup()` close them |
+| `broad-exception-caught` | `run_test()` in `hwtest/run.py` | A mistake in one test must be reported as ERROR and not stop the other tests, whatever it raises |
+| `protected-access` | `tests/tools/test_tools.py` | It tests `_wait_for_connection()`, which has no public function around it that runs without a board |
+
+To add an exception, put the comment on the line that needs it, say why there,
+and add a row here.
 
 ---
 

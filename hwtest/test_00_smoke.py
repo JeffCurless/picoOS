@@ -3,16 +3,17 @@
 import os
 import re
 
-from harness import check, requires
+from harness import Context, check, requires
 
 
-def test_info_matches_kit(ctx):
+def test_info_matches_kit(ctx: Context) -> None:
     out = ctx.pico.cmd("info")
     m = re.search(r"picoOS v(\d+\.\d+\.\d+)", out)
-    check(m is not None, "info prints the picoOS version")
+    running = m.group(1) if m else ""
+    check(running != "", "info prints the picoOS version")
     if ctx.version:
-        check(m.group(1) == ctx.version,
-              f"running v{m.group(1)}, flashed kit is v{ctx.version}")
+        check(running == ctx.version,
+              f"running v{running}, flashed kit is v{ctx.version}")
     if "wifi" in ctx.features:
         check("WiFi      : CYW43" in out, "info reports WiFi")
         check("Bluetooth : CYW43" in out, "info reports Bluetooth")
@@ -20,7 +21,7 @@ def test_info_matches_kit(ctx):
         check("Display   :" in out, "info reports the display")
 
 
-def test_help_lists_commands(ctx):
+def test_help_lists_commands(ctx: Context) -> None:
     out = ctx.pico.cmd("help")
     names = {ln.split()[0] for ln in ctx.pico.lines(out) if ln.startswith("  ")}
     want = {"info", "help", "ps", "threads", "kill", "killproc", "mem", "ls",
@@ -32,7 +33,7 @@ def test_help_lists_commands(ctx):
     check(want <= names, f"help is missing {sorted(want - names)}")
 
 
-def test_kernel_processes_running(ctx):
+def test_kernel_processes_running(ctx: Context) -> None:
     procs = ctx.pico.processes()
     check(1 in procs and procs[1]["alive"], "kernel process (PID 1) is alive")
     check(2 in procs and procs[2]["alive"], "shell process (PID 2) is alive")
@@ -40,20 +41,20 @@ def test_kernel_processes_running(ctx):
     check({"idle", "idle1", "shell"} <= names, f"core threads present, got {sorted(names)}")
 
 
-def test_hwtest_app_present(ctx):
+def test_hwtest_app_present(ctx: Context) -> None:
     out = ctx.pico.cmd("run")
     check(re.search(r"^\s+hwtest$", out, re.M) is not None,
           "this kit has the hwtest app (built with demo apps)")
 
 
 @requires("wifi")
-def test_wifi_status(ctx):
+def test_wifi_status(ctx: Context) -> None:
     out = ctx.pico.cmd("wifi status")
     check("WiFi state:" in out, "wifi status answers")
 
 
 @requires("wifi")
-def test_connect_refuses_long_name(ctx):
+def test_connect_refuses_long_name(ctx: Context) -> None:
     """#47: a name over 32 characters used to overwrite the driver's memory."""
     p = ctx.pico
     for n in (33, 100):
@@ -64,7 +65,7 @@ def test_connect_refuses_long_name(ctx):
 
 
 @requires("network")
-def test_scan_keeps_connection(ctx):
+def test_scan_keeps_connection(ctx: Context) -> None:
     """#49: a one-shot scan must not report a working connection as down.
     Set HWTEST_SSID and HWTEST_PASSWORD to run it; the device log shows them."""
     p = ctx.pico
@@ -80,7 +81,7 @@ def test_scan_keeps_connection(ctx):
 
 
 @requires("ap")
-def test_access_point(ctx):
+def test_access_point(ctx: Context) -> None:
     """The board's own network starts, restarts on new settings, and stops."""
     p = ctx.pico
     try:

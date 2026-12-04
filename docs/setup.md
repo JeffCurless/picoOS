@@ -170,6 +170,7 @@ The repository root has a `build` script (a file, not a directory) that configur
 ./build pico2      # pico2 + pico2w (6 variants)
 ./build wifi       # picow + pico2w (6 variants) + 2 scantest fault-injection images (*_INJ)
 ./build tests      # host-native unit tests (see section 6)
+./build lint       # check the Python code (see "Python checks" in testing.md)
 ./clean            # remove the builds/<board>_<variant>/ directories and builds/tests
 ```
 

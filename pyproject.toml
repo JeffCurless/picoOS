@@ -1,0 +1,21 @@
+# Settings for `./build lint`, which runs pylint and mypy on all Python code.
+# There is nothing to install here: picoOS is not a Python package.
+#
+# Every exception to pylint is explained in docs/testing.md, "Python checks".
+
+[tool.pylint.main]
+source-roots = ["tools", "hwtest", "docs/book"]
+
+[tool.pylint."messages control"]
+# Report a "pylint: disable" comment that is no longer needed.
+enable = ["useless-suppression"]
+
+[tool.pylint.basic]
+# No docstring needed: private names (pylint's default) and the tests, whose
+# names say what they check.
+no-docstring-rgx = "^(_|test_)"
+
+[tool.mypy]
+strict = true
+mypy_path = ["tools", "hwtest", "docs/book"]
+warn_unreachable = true

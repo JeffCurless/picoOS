@@ -32,6 +32,7 @@ kits/*
 
 # Cache
 .cache/
+.mypy_cache/
 
 
 # Hardware test run logs and stack reports (hwtest/run.py)

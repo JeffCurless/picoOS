@@ -7,43 +7,38 @@ host-driven: an `hwtest` holder mode keeps a state for seconds, and the host
 kills it at its own pace and checks the result through the shell.
 """
 
+from __future__ import annotations
+
 import re
 
-from harness import check
+from harness import Context, check, run_device_test
+from pico import Pico
 
 
-def _run_device_test(p, mode, timeout=20.0):
-    since = p.mark()
-    p.cmd(f"run hwtest {mode}")
-    m = p.expect(rf"\[hwtest\] {mode}: RESULT: (PASS|FAIL)", timeout=timeout, since=since)
-    fails = [ln for ln in p.text_since(since).split("\n") if "FAIL " in ln]
-    check(m.group(1) == "PASS", f"device test {mode} failed: {fails}")
-
-
-def _start_holder(p, mode, pattern):
+def _start_holder(p: Pico, mode: str, pattern: str) -> re.Match[str]:
     """Run a holder mode and wait for its ready line; returns the match."""
     since = p.mark()
     p.cmd(f"run hwtest {mode}")
     return p.expect(pattern, timeout=5.0, since=since)
 
 
-def _rm(p, *names):
+def _rm(p: Pico, *names: str) -> None:
     for n in names:
         p.cmd(f"rm {n}")
 
 
-def test_device_kill_mutex(ctx):
-    _run_device_test(ctx.pico, "kill-mutex")
+def test_device_kill_mutex(ctx: Context) -> None:
+    run_device_test(ctx.pico, "kill-mutex")
 
 
-def test_device_kill_file(ctx):
+def test_device_kill_file(ctx: Context) -> None:
     try:
-        _run_device_test(ctx.pico, "kill-file")
+        run_device_test(ctx.pico, "kill-file")
     finally:
         _rm(ctx.pico, "hwt_kill.txt")
 
 
-def test_kill_waits_for_mutex_release(ctx):
+def test_kill_waits_for_mutex_release(ctx: Context) -> None:
     """kill of a thread holding a mutex: it stays (kill pending) and dies in
     its unlock, never reaching the code after it."""
     p = ctx.pico
@@ -60,7 +55,7 @@ def test_kill_waits_for_mutex_release(ctx):
           "holder did not run past kmutex_unlock()")
 
 
-def test_unkilled_holder_runs_to_completion(ctx):
+def test_unkilled_holder_runs_to_completion(ctx: Context) -> None:
     """Control for the test above: without a kill, the holder finishes."""
     p = ctx.pico
     since = p.mark()
@@ -68,7 +63,7 @@ def test_unkilled_holder_runs_to_completion(ctx):
     p.expect(r"released \(not killed\)", timeout=6.0, since=since)
 
 
-def test_killproc_closes_open_file(ctx):
+def test_killproc_closes_open_file(ctx: Context) -> None:
     """A process killed with a file open for writing: its data is committed
     and the single write buffer is free for the next writer."""
     p = ctx.pico
@@ -88,7 +83,7 @@ def test_killproc_closes_open_file(ctx):
         _rm(p, "hwt_b.txt", "hwt_hold.txt")
 
 
-def test_kill_last_thread_closes_open_file(ctx):
+def test_kill_last_thread_closes_open_file(ctx: Context) -> None:
     """Same, through `kill <tid>` of the process's only thread."""
     p = ctx.pico
     try:
@@ -102,7 +97,7 @@ def test_kill_last_thread_closes_open_file(ctx):
         _rm(p, "hwt_b.txt", "hwt_hold.txt")
 
 
-def test_exit_without_close_is_cleaned_up(ctx):
+def test_exit_without_close_is_cleaned_up(ctx: Context) -> None:
     """An app that returns with a file still open does not keep the buffer."""
     p = ctx.pico
     try:
@@ -118,7 +113,7 @@ def test_exit_without_close_is_cleaned_up(ctx):
         _rm(p, "hwt_b.txt", "hwt_leak.txt")
 
 
-def test_no_threads_left_behind(ctx):
+def test_no_threads_left_behind(ctx: Context) -> None:
     """After the tests above, only the boot-time threads remain."""
     p = ctx.pico
     names = sorted(t["name"] for t in p.threads().values())
@@ -126,10 +121,10 @@ def test_no_threads_left_behind(ctx):
     check(not leftovers, f"test threads still alive: {leftovers}")
 
 
-def test_device_kill_blocked(ctx):
+def test_device_kill_blocked(ctx: Context) -> None:
     """#5: a thread killed while it waits on a semaphore, event flags, a
     message queue (either side) or a mutex that is never signalled is freed
     at once: gone from the thread table, off the waiter list, stack back on
     the heap.  Then MAX_THREADS + 8 kills in a row, which used to run the
     thread pool dry."""
-    _run_device_test(ctx.pico, "kill-blocked", timeout=60.0)
+    run_device_test(ctx.pico, "kill-blocked", timeout=60.0)

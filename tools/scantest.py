@@ -16,18 +16,43 @@ Build the firmware with "./build wifi" and flash a picowos*/pico2wos* image
 from kits/ first.  Close any other console session on the port.
 """
 
+from __future__ import annotations
+
 import argparse
-import os
 import sys
 import time
+from typing import TextIO
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from console import DEFAULT_BAUD, open_connection  # noqa: E402
+from console import DEFAULT_BAUD, Connection, open_connection
 
 TIMEOUT_S = 150.0   # 5 WiFi + 3 BT scans + continuous mode take about 75 s
 
 
-def main():
+def wait_for_result(ser: Connection, log: TextIO | None, timeout: float) -> int | None:
+    """Print (and log) the app's output until it gives its result.  Returns
+    the exit status, or None if there was no result in time."""
+    line = b""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        line += ser.read(256)
+        while b"\n" in line:
+            raw, line = line.split(b"\n", 1)
+            text = raw.decode("utf-8", errors="replace").rstrip("\r")
+            print(text)
+            if log:
+                log.write(text + "\n")
+            if "[scantest] RESULT: PASS" in text:
+                return 0
+            if "[scantest] RESULT: FAIL" in text:
+                return 1
+            if "run: app 'scantest' not found" in text:
+                print("scantest is not in this firmware — flash a ./build wifi image")
+                return 1
+    return None
+
+
+def main() -> int:
+    """Start the app and return the exit status: 0 only for PASS."""
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", "-p", default=None, help="serial port (auto-detected)")
@@ -40,7 +65,6 @@ def main():
     args = ap.parse_args()
 
     ser = open_connection(args.port, args.baud)
-    log = open(args.log, "w") if args.log else None
 
     # Drain anything already buffered, then start the test.
     time.sleep(0.2)
@@ -48,31 +72,13 @@ def main():
     ser.write(("run scantest raw\r" if args.raw else "run scantest\r").encode())
     ser.flush()
 
-    result = None
-    line = b""
-    deadline = time.monotonic() + args.timeout
-    while result is None and time.monotonic() < deadline:
-        chunk = ser.read(256)
-        if not chunk:
-            continue
-        line += chunk
-        while b"\n" in line:
-            raw, line = line.split(b"\n", 1)
-            text = raw.decode("utf-8", errors="replace").rstrip("\r")
-            print(text)
-            if log:
-                log.write(text + "\n")
-            if "[scantest] RESULT: PASS" in text:
-                result = 0
-            elif "[scantest] RESULT: FAIL" in text:
-                result = 1
-            elif "run: app 'scantest' not found" in text:
-                print("scantest is not in this firmware — flash a ./build wifi image")
-                result = 1
+    if args.log:
+        with open(args.log, "w", encoding="utf-8") as log:
+            result = wait_for_result(ser, log, args.timeout)
+    else:
+        result = wait_for_result(ser, None, args.timeout)
 
     ser.close()
-    if log:
-        log.close()
     if result is None:
         print(f"TIMEOUT: no result after {args.timeout:.0f} s")
         return 1

@@ -15,15 +15,28 @@ The workload tests below only drive apps; test_stack_report reads the
 result.  Run the whole file (-k test_30) for a complete report.
 """
 
+from __future__ import annotations
+
 import os
 import time
+from typing import TypedDict
 
-from harness import check, requires
+from harness import Context, check, requires
+from pico import Pico
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 MAX_USE_PCT = 80     # fail if any thread used more than this much of its stack
 DEFAULT_STACK = 2048
+
+
+class StackRow(TypedDict):
+    """One row of `stacks`."""
+    peak: int
+    size: int
+    pct: int
+    exited: int
+    live: int
 
 
 def suggested_size(peak: int) -> int:
@@ -33,9 +46,9 @@ def suggested_size(peak: int) -> int:
     return (want + 255) // 256 * 256
 
 
-def parse_stacks(p) -> dict:
+def parse_stacks(p: Pico) -> dict[str, StackRow]:
     """`stacks` as {name: {peak, size, pct, exited, live}}."""
-    rows = {}
+    rows: dict[str, StackRow] = {}
     for ln in p.lines(p.cmd("stacks")):
         f = ln.split()
         if len(f) == 6 and f[1].isdigit() and f[3].endswith("%"):
@@ -45,7 +58,7 @@ def parse_stacks(p) -> dict:
     return rows
 
 
-def _run_and_kill(p, apps, seconds):
+def _run_and_kill(p: Pico, apps: list[str], seconds: float) -> None:
     """Start apps, let them run, then kill their processes."""
     pids = []
     for app in apps:
@@ -60,17 +73,17 @@ def _run_and_kill(p, apps, seconds):
 # ---------------------------------------------------------------------------
 # Workloads
 # ---------------------------------------------------------------------------
-def test_stacks_reset(ctx):
+def test_stacks_reset(ctx: Context) -> None:
     out = ctx.pico.cmd("stacks reset")
     check("cleared" in out, f"stacks reset: {out!r}")
 
 
-def test_load_demo_apps(ctx):
+def test_load_demo_apps(ctx: Context) -> None:
     """producer + consumer exchange messages; sensor prints readings."""
     _run_and_kill(ctx.pico, ["producer", "consumer", "sensor"], 3.0)
 
 
-def test_load_pi(ctx):
+def test_load_pi(ctx: Context) -> None:
     p = ctx.pico
     for arg in ("", " single"):
         since = p.mark()
@@ -78,7 +91,7 @@ def test_load_pi(ctx):
         p.expect(r"\[pi\] elapsed", timeout=30.0, since=since)
 
 
-def test_load_hwtest_modes(ctx):
+def test_load_hwtest_modes(ctx: Context) -> None:
     p = ctx.pico
     try:
         for mode in ("kill-mutex", "kill-file"):
@@ -96,7 +109,7 @@ def test_load_hwtest_modes(ctx):
             p.cmd(f"rm {f}")
 
 
-def test_load_shell_commands(ctx):
+def test_load_shell_commands(ctx: Context) -> None:
     """The shell thread's deepest paths: listings, the filesystem, trace."""
     p = ctx.pico
     for c in ("info", "help", "ps", "threads", "mem", "ls", "run",
@@ -108,7 +121,7 @@ def test_load_shell_commands(ctx):
 
 
 @requires("wifi")
-def test_load_radio_shell_commands(ctx):
+def test_load_radio_shell_commands(ctx: Context) -> None:
     p = ctx.pico
     p.cmd("wifi status")
     p.cmd("wifi scan", timeout=30.0)
@@ -117,23 +130,24 @@ def test_load_radio_shell_commands(ctx):
 
 
 @requires("wifi", "slow")
-def test_load_scantest(ctx):
+def test_load_scantest(ctx: Context) -> None:
     p = ctx.pico
     since = p.mark()
     p.cmd("run scantest")
-    p.expect(r"\[scantest\] RESULT: (PASS|FAIL)", timeout=180.0, since=since)
+    m = p.expect(r"\[scantest\] RESULT: (PASS|FAIL)", timeout=180.0, since=since)
+    check(m.group(1) == "PASS", "scantest found damaged scan results; see the log")
 
 
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
-def test_stack_report(ctx):
+def test_stack_report(ctx: Context) -> None:
     """Print every thread's peak with a suggested size, save the table to
     hwtest/logs/stacks-<time>.txt, and fail if any thread is past
     MAX_USE_PCT of its stack."""
     p = ctx.pico
     rows = parse_stacks(p)
-    check(rows, "stacks printed no rows")
+    check(bool(rows), "stacks printed no rows")
 
     apps = set()
     for ln in p.lines(p.cmd("run")):

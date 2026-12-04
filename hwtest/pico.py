@@ -41,12 +41,17 @@ import subprocess
 import sys
 import threading
 import time
+from typing import Callable, TypedDict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+# tools/ is not a package, so it must be on the path before this import.
+# console.py also checks that pyserial is installed, so serial comes after it.
+# pylint: disable=wrong-import-position
 from console import DEFAULT_BAUD, find_pico_port  # noqa: E402
 
-import serial  # noqa: E402  (console.py has already checked it is installed)
+import serial  # noqa: E402
+# pylint: enable=wrong-import-position
 
 PROMPT = "pico> "
 LINE_MAX = 127          # SHELL_LINE_MAX - 1: longer lines are cut by the shell
@@ -56,12 +61,34 @@ class PicoError(Exception):
     """The board did not answer as expected (timeout, lost connection)."""
 
 
-class Pico:
+class ThreadInfo(TypedDict):
+    """One row of `threads`."""
+    pid: int
+    state: str
+    name: str
+
+
+class ProcessInfo(TypedDict):
+    """One row of `ps`."""
+    name: str
+    threads: int
+    alive: bool
+
+
+class Pico:  # pylint: disable=too-many-instance-attributes
+    """One board: flash it, connect, and run shell commands.
+
+    It has many attributes because it holds the settings, the port and the
+    state shared with the reader thread; splitting them would only move them.
+    """
+
     def __init__(self, port: str | None = None, baud: int = DEFAULT_BAUD,
                  log_path: str | None = None, echo: bool = False):
         self.port_arg = port
         self.baud = baud
         self.echo = echo                 # copy device output to stdout
+        # Open for as long as this object is used; shutdown() closes it.
+        # pylint: disable-next=consider-using-with
         self.log = open(log_path, "a", encoding="utf-8") if log_path else None
         self.ser: serial.Serial | None = None
         self._buf = ""                   # everything received this connection (no CRs)
@@ -99,11 +126,12 @@ class Pico:
         self.note(f"flash {kit}")
         cmd = ["picotool", "load", kit, "--force"]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        except FileNotFoundError:
-            raise PicoError("picotool not found on PATH")
-        except subprocess.TimeoutExpired:
-            raise PicoError(f"picotool load timed out after {timeout:.0f} s")
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                               check=False)
+        except FileNotFoundError as e:
+            raise PicoError("picotool not found on PATH") from e
+        except subprocess.TimeoutExpired as e:
+            raise PicoError(f"picotool load timed out after {timeout:.0f} s") from e
         out = (r.stdout + r.stderr).strip()
         if self.log:
             self.log.write(out + "\n")
@@ -136,7 +164,8 @@ class Pico:
             self._buf = ""
             self._lost = False
             self._stop.clear()
-            self._reader = threading.Thread(target=self._read_loop, daemon=True)
+            self._reader = threading.Thread(target=self._read_loop,
+                                            args=(self.ser,), daemon=True)
             self._reader.start()
             self.note(f"connected {self.ser.port}")
 
@@ -174,6 +203,7 @@ class Pico:
         return find_pico_port() is not None
 
     def close(self) -> None:
+        """Close the serial port; connect() opens it again."""
         self._stop.set()
         if self._reader:
             self._reader.join(timeout=1.0)
@@ -185,16 +215,24 @@ class Pico:
                 pass
             self.ser = None
 
+    @property
+    def device(self) -> str:
+        """The serial port in use, e.g. /dev/ttyACM0."""
+        if self.ser is None or self.ser.port is None:
+            raise PicoError("not connected")
+        return self.ser.port
+
     def shutdown(self) -> None:
+        """Close the port and the log, for good."""
         self.close()
         if self.log:
             self.log.close()
             self.log = None
 
-    def _read_loop(self) -> None:
+    def _read_loop(self, ser: serial.Serial) -> None:
         while not self._stop.is_set():
             try:
-                data = self.ser.read(self.ser.in_waiting or 1)
+                data = ser.read(ser.in_waiting or 1)
             except (serial.SerialException, OSError, TypeError):
                 with self._cv:
                     self._lost = True
@@ -224,11 +262,12 @@ class Pico:
             return len(self._buf)
 
     def text_since(self, since: int) -> str:
+        """Everything received since a mark."""
         with self._cv:
             return self._buf[since:]
 
     def expect(self, pattern: str, timeout: float = 5.0,
-               since: int | None = None) -> re.Match:
+               since: int | None = None) -> re.Match[str]:
         """Wait until pattern (a regex) appears in output received since the
         mark `since` (default: now).  Returns the match; raises PicoError on
         timeout or a lost connection."""
@@ -270,7 +309,7 @@ class Pico:
             self.ser.write(text.encode("utf-8"))
             self.ser.flush()
         except serial.SerialException as e:
-            raise PicoError(f"write failed: {e}")
+            raise PicoError(f"write failed: {e}") from e
 
     def sync(self, timeout: float = 5.0) -> None:
         """Bring the shell to an idle prompt with no unread input.
@@ -325,6 +364,7 @@ class Pico:
         return since
 
     def lines(self, text: str) -> list[str]:
+        """The lines of text that are not blank."""
         return [ln for ln in text.split("\n") if ln.strip()]
 
     def type_lines(self, lines: list[str], prompt: str = "> ",
@@ -346,18 +386,18 @@ class Pico:
     # ------------------------------------------------------------------
     # Parsed views of common commands
     # ------------------------------------------------------------------
-    def threads(self) -> dict[int, dict]:
+    def threads(self) -> dict[int, ThreadInfo]:
         """`threads` as {tid: {pid, state, name}}."""
-        out = {}
+        out: dict[int, ThreadInfo] = {}
         for ln in self.lines(self.cmd("threads")):
             f = ln.split()
             if len(f) >= 8 and f[0].isdigit():
                 out[int(f[0])] = {"pid": int(f[1]), "state": f[4], "name": f[7]}
         return out
 
-    def processes(self) -> dict[int, dict]:
+    def processes(self) -> dict[int, ProcessInfo]:
         """`ps` as {pid: {name, threads, alive}}."""
-        out = {}
+        out: dict[int, ProcessInfo] = {}
         for ln in self.lines(self.cmd("ps")):
             f = ln.split()
             if len(f) >= 4 and f[0].isdigit():
@@ -365,8 +405,8 @@ class Pico:
                                   "alive": f[3] == "yes"}
         return out
 
-    def wait_until(self, predicate, timeout: float = 5.0, every: float = 0.2,
-                   what: str = "condition") -> None:
+    def wait_until(self, predicate: Callable[[], bool], timeout: float = 5.0,
+                   every: float = 0.2, what: str = "condition") -> None:
         """Poll predicate() (which may run commands) until it is true."""
         deadline = time.monotonic() + timeout
         while True:
