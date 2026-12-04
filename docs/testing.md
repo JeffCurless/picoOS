@@ -39,7 +39,7 @@ is not installed.
 
 ## How host compilation works
 
-The kernel modules under test (`mem.c`, `sync.c`, `fs.c`, `vfs.c`) are compiled directly by the host `gcc` toolchain.  Hardware dependencies are handled in two ways:
+The kernel modules under test (`mem.c`, `sync.c`, `task.c`, `fs.c`, `vfs.c`) are compiled directly by the host `gcc` toolchain.  Hardware dependencies are handled in two ways:
 
 | Dependency | How it is satisfied |
 |---|---|
@@ -251,11 +251,34 @@ Each test calls `vfs_reset()` (helper in the test file) which calls `vfs_init()`
 
 ---
 
+### 5 — `test_task` (8 tests) — TIDs and the thread table
+
+**Source**: `tests/task/test_task.c`  
+**Module under test**: `src/kernel/task.c`, which the test includes, so that it can set `next_tid`  
+**Mocks**: in the test file: a counting `kmalloc`/`kfree`, and locks and a scheduler that do nothing
+
+Threads are created and freed but never run. Built with the address and undefined-behaviour sanitizers.
+
+The suite is built and run twice: `test_task` with the default 32 slots, and `test_task_24` with 24. When the table size is not a power of two, the slot order jumps where the TIDs wrap.
+
+| Test | What it verifies |
+|---|---|
+| `first_tids_count_up_from_1` | TIDs are 1, 2, 3, … |
+| `tids_nobody_has_are_not_found` | 0, a TID not given out yet, another TID of a used slot and -1 find nothing and kill nothing |
+| `tid_of_an_ended_thread_never_means_another` | An old TID finds nothing once its slot holds another thread |
+| `tids_of_busy_slots_are_skipped` | The next TID is the first one whose slot is free |
+| `full_table` | `MAX_THREADS` threads fit, the next fails without leaking its stack, and the one slot then freed is found |
+| `tids_wrap` | After 2³¹ − 1 the numbers start again at 1, never 0 or negative and never that of a live thread |
+| `the_last_free_slot_is_found_across_the_wrap` | The same with one free slot, for every slot and every distance from the wrap |
+| `process_ends_with_its_last_thread` | The PCB is freed with the last thread |
+
+---
+
 ## Test file layout
 
 ```
 tests/
-├── CMakeLists.txt          Standalone host CMake project; four add_test() targets
+├── CMakeLists.txt          Standalone host CMake project
 ├── compile_flags.txt       clangd include-path hint (editor LSP only)
 ├── framework.h             Minimal BEGIN_TEST / CHECK / END_TEST / SUMMARY macros
 ├── mem/
@@ -264,6 +287,8 @@ tests/
 │   ├── mock_sched.c        Scheduler stubs (current_tcb, sched_block/unblock/yield,
 │   │                       mock_yield_hook, lock_deadlock_panic for PICOOS_LOCK_DEBUG)
 │   └── test_sync.c         Sync primitive tests + deadlock detection tests
+├── task/
+│   └── test_task.c         TID and thread table tests
 ├── fs/
 │   ├── mock_flash.h        RAM-backed flash interface
 │   ├── mock_flash.c        malloc buffer + flash_range_erase/program implementations

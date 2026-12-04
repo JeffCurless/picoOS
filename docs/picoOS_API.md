@@ -251,13 +251,23 @@ pcb_t *task_get_kernel_proc(void);
 Returns `NULL` if not found.  The pointer is good only while that thread or process
 lives, and nothing keeps it alive: its slot is reused when it ends.  It is always safe for
 your own process.  For any other, use it at once, or remember the number and look it up
-again.  A TID is never reused, but a PID is, so to remember a process keep its serial too:
+again.  PIDs are reused, so to remember a process keep its serial too:
 
 ```c
 uint32_t serial = task_process_serial(pid);   // 0 = no live process has this PID
 ...
 bool same = task_process_serial(pid) == serial;   // false once it has ended
 ```
+
+**TIDs** count up from 1.  A thread's slot in the table is `tid % MAX_THREADS`, so
+`task_find_thread()` looks at that one slot and checks that the TID stored there is the
+one asked for.  A new thread gets the next TID whose slot is free.  So:
+
+- Gaps in the numbers are normal: a TID is skipped while its slot is in use.
+- Two live threads never have the same TID.
+- An old TID finds nothing, even when its slot holds another thread.  It can come back
+  only after the numbers have reached 2³¹ − 1 and started again at 1.
+- `threads` lists by slot, so the TIDs are not always in order.
 
 `task_get_kernel_proc()` is safe to call after
 `task_create_process("kernel", 1u)` runs in `main.c`; kernel modules (e.g. the WiFi
@@ -327,8 +337,8 @@ bool task_kill_process(uint32_t pid);
 ```
 
 They take a TID or PID, not a pointer. A TCB or PCB is reused as soon as its
-thread or process is gone, so a pointer could come to mean another one. TIDs are
-never reused, and the kill checks the TID under the scheduler lock.
+thread or process is gone, so a pointer could come to mean another one. A TID
+does not (see 3.3), and the kill checks it under the scheduler lock.
 
 A killed thread is freed only once nothing can still be using it:
 

@@ -85,6 +85,25 @@ target_compile_definitions(test_sync PRIVATE
 add_test(NAME sync COMMAND test_sync)
 
 # ---------------------------------------------------------------------------
+# Thread table tests (TIDs and slots)
+#
+# test_task.c includes task.c, so that it can set next_tid, and has its own
+# small stand-ins for the heap, the locks and the scheduler.
+#
+# Built twice: with the default 32 slots, and with 24.  When the table size is
+# not a power of two, the slot order jumps where the TIDs wrap.
+# ---------------------------------------------------------------------------
+foreach(t test_task test_task_24)
+    add_executable(${t} task/test_task.c)
+    target_include_directories(${t} PRIVATE ${KERNEL_SRC} ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(${t} PRIVATE ${TEST_FLAGS} -fsanitize=address,undefined)
+    target_link_options(${t} PRIVATE -fsanitize=address,undefined)
+endforeach()
+target_compile_definitions(test_task_24 PRIVATE MAX_THREADS=24)
+add_test(NAME task COMMAND test_task)
+add_test(NAME task_24 COMMAND test_task_24)
+
+# ---------------------------------------------------------------------------
 # Filesystem tests
 #
 # Flash hardware (XIP reads, erase, program, multicore lockout) is replaced

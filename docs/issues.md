@@ -310,9 +310,9 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
-| 56 | The TID reported for a new thread could be wrong if the thread ended at once | 0.6.6 | |
-| 34 | `run <app> <arg>` leaked the argument in the demo apps; a full PID range was reported as "pool full" | 0.6.6 | |
-| 30 | `sys_exit()` and returning from a thread did different things, the first without a lock | 0.6.6 | |
+| 56 | The TID reported for a new thread could be wrong if the thread ended at once | 0.6.6 | 3a6135f |
+| 34 | `run <app> <arg>` leaked the argument in the demo apps; a full PID range was reported as "pool full" | 0.6.6 | 3a6135f |
+| 30 | `sys_exit()` and returning from a thread did different things, the first without a lock | 0.6.6 | 3a6135f |
 | 55 | A kill could free a thread that was still being created, which then ran in freed memory | 0.6.5 | 2bf3695 |
 | 32 | `/dev/gpio` never initialised the pin, and could drive pins of the display, the LED and the radio | 0.6.5 | 2bf3695 |
 | 27 | A kill could hit an unrelated thread or process that had reused the slot | 0.6.5 | 2bf3695 |

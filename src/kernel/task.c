@@ -53,7 +53,15 @@ static pcb_t pcb_pool[MAX_PROCESSES];
 static bool tcb_used[MAX_THREADS];
 static bool pcb_used[MAX_PROCESSES];
 
-/* monotonically increasing ID counters */
+/* A TID says which slot its thread is in: tid % MAX_THREADS.  The TID stored
+ * in the slot says whether it is still that thread.  So a lookup reads one
+ * slot, and two live threads can never have the same TID, even after the
+ * numbers have wrapped.  TIDs stay positive as an int32_t: 0 means "none", and
+ * -1 is "free" in kmutex_t.owner_tid and an error from SYS_THREAD_CREATE. */
+#define TID_SLOT(tid)  ((tid) % MAX_THREADS)
+#define TID_MAX        ((uint32_t)INT32_MAX)
+
+/* ID counters: the next one to try */
 static uint32_t next_tid = 1;
 static uint32_t next_proc_serial = 1;   /* pcb_t.serial; 0 is never used */
 
@@ -140,6 +148,26 @@ void task_init(void)
 /* -------------------------------------------------------------------------
  * Unlocked helpers — caller holds task_lock
  * ------------------------------------------------------------------------- */
+
+/* The next TID whose slot is free, or 0 if they are all in use.  TIDs whose
+ * slot a longer-lived thread holds are skipped, so there are gaps. */
+static uint32_t alloc_tid_locked(void)
+{
+    uint32_t tid = next_tid;
+
+    /* MAX_THREADS TIDs in a row cover every slot.  Twice that, because the
+     * row may be cut short at TID_MAX and start again at 1. */
+    for (uint32_t i = 0u; i < 2u * MAX_THREADS; i++) {
+        uint32_t next = (tid < TID_MAX) ? tid + 1u : 1u;
+        if (!tcb_used[TID_SLOT(tid)]) {
+            next_tid = next;
+            return tid;
+        }
+        tid = next;
+    }
+    return 0u;
+}
+
 static pcb_t *find_process_locked(uint32_t pid)
 {
     for (int i = 0; i < MAX_PROCESSES; i++) {
@@ -287,26 +315,20 @@ tcb_t *task_create_thread_on(pcb_t      *proc,
         return NULL;
     }
 
-    /* Find a free TCB slot. */
-    int slot = -1;
-    for (int i = 0; i < MAX_THREADS; i++) {
-        if (!tcb_used[i]) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot < 0) {
+    /* Claim a TID, and with it a TCB slot. */
+    uint32_t tid = alloc_tid_locked();
+    if (tid == 0u) {
         spinlock_irq_release(&task_lock, save);
         sched_lock_release(sched_save);
         kfree(stack);
         return NULL;   /* pool exhausted */
     }
 
-    tcb_t *t = &tcb_pool[slot];
-    tcb_used[slot] = true;
+    tcb_t *t = &tcb_pool[TID_SLOT(tid)];
+    tcb_used[TID_SLOT(tid)] = true;
 
     /* Basic fields. */
-    t->tid        = next_tid++;
+    t->tid        = tid;
     t->pid        = proc ? proc->pid : 0;
     t->stack_base = stack;
     t->stack_size = stack_size;
@@ -344,7 +366,7 @@ tcb_t *task_create_thread_on(pcb_t      *proc,
 
     /* Not after the locks: t may be gone by then, or another thread's (#56). */
     if (tid_out != NULL) {
-        *tid_out = t->tid;
+        *tid_out = tid;
     }
 
     sched_add_thread(t);
@@ -502,12 +524,10 @@ uint32_t task_alloc_pid(pid_range_t range)
 
 tcb_t *task_find_thread(uint32_t tid)
 {
-    for (int i = 0; i < MAX_THREADS; i++) {
-        if (tcb_used[i] && tcb_pool[i].tid == tid) {
-            return &tcb_pool[i];
-        }
-    }
-    return NULL;
+    tcb_t *t = &tcb_pool[TID_SLOT(tid)];
+
+    /* A free slot holds TID 0, which is nobody's. */
+    return (tid != 0u && t->tid == tid) ? t : NULL;
 }
 
 pcb_t *task_find_process(uint32_t pid)
@@ -678,13 +698,11 @@ void task_free_thread(tcb_t *t)
     }
 
     /* Free the TCB slot. */
-    for (int i = 0; i < MAX_THREADS; i++) {
-        if (&tcb_pool[i] == t) {
-            stack = t->stack_base;
-            tcb_used[i] = false;
-            memset(t, 0, sizeof(tcb_t));
-            break;
-        }
+    ptrdiff_t slot = t - tcb_pool;
+    if (slot >= 0 && slot < MAX_THREADS) {
+        stack = t->stack_base;
+        tcb_used[slot] = false;   /* first: the table is read without the lock */
+        memset(t, 0, sizeof(tcb_t));
     }
 
     /* If the process now owns no threads, free the PCB slot. */

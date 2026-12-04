@@ -250,13 +250,15 @@ picoOS/
 │       ├── display.[ch]    ST7789 driver, Display Pack 240×135 or Pack 2 320×240 — /dev/display (optional)
 │       └── led.[ch]        Pimoroni RGB LED driver — /dev/led (optional)
 ├── tests/
-│   ├── CMakeLists.txt      Standalone host CMake project; four CTest targets
+│   ├── CMakeLists.txt      Standalone host CMake project (CTest)
 │   ├── framework.h         Minimal BEGIN_TEST / CHECK / END_TEST / SUMMARY macros
 │   ├── mem/
 │   │   └── test_mem.c      Heap allocator tests (14 cases)
 │   ├── sync/
 │   │   ├── mock_sched.c    Scheduler stubs for host compilation
-│   │   └── test_sync.c     Spinlock, mutex, semaphore, event flags, mqueue, lock debug (37 cases)
+│   │   └── test_sync.c     Spinlock, mutex, semaphore, event flags, mqueue, lock debug
+│   ├── task/
+│   │   └── test_task.c     TIDs and the thread table (8 cases)
 │   ├── fs/
 │   │   ├── mock_flash.c/h  RAM-backed flash mock (erase, program, XIP reads)
 │   │   └── test_fs.c       Filesystem CRUD, limits, persistence, corruption (17 cases)

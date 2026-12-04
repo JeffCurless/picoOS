@@ -36,7 +36,7 @@
  * not MAX_THREADS is the limit for big-stack threads.  Run tools/mem_report.py
  * on a build's .elf.map for the actual SRAM picture.
  *
- * Every pool scan (SysTick sleep wake-up, event posts, task_find_*) is
+ * Every pool scan (SysTick sleep wake-up, event posts, task_find_process) is
  * O(MAX_THREADS), and the SysTick one runs every 1 ms with interrupts off,
  * so raise MAX_THREADS far beyond 32 only after replacing those scans.
  */
@@ -122,7 +122,8 @@ typedef enum {
 struct spinlock;   /* sync.h; tcb_t only points at one */
 
 typedef struct tcb {
-    uint32_t        tid;            /* Unique thread ID                      */
+    uint32_t        tid;            /* Unique thread ID; its slot in the pool
+                                     * is tid % MAX_THREADS                  */
     uint32_t        pid;            /* PID of the owning process             */
     uint8_t        *stack_base;     /* Lowest byte of the thread's stack     */
     uint32_t        stack_size;     /* Stack size in bytes                   */
