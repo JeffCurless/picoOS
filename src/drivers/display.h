@@ -94,7 +94,9 @@ extern const uint8_t picoos_splash_img[DISP_WIDTH * DISP_HEIGHT];
 void display_shell_register(void);
 
 /* -------------------------------------------------------------------------
- * Device interface — linked into devices[] in dev.c
+ * Device interface — linked into devices[] in dev.c.  Use dev_open() and so
+ * on with DEV_DISPLAY; dev.h says what each call does.  dev_init() opens the
+ * display at boot.
  * ------------------------------------------------------------------------- */
 int  display_open(void);
 int  display_read(uint8_t *buf, uint32_t len);

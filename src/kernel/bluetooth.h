@@ -114,9 +114,15 @@ typedef struct {
     uint16_t      did_version;
 } bt_scan_result_t;
 
+/* Start Bluetooth, after wifi_init().  Called once by main().  The radio comes
+ * up a little later: until then the state is BT_STATE_OFF. */
 void          bt_init(void);
 bt_state_t    bt_get_state(void);
+/* Start a one-shot scan of about 6.4 s.  Returns at once; poll
+ * bt_scan_is_done().  0, or -1 if the radio is off or a scan is running.  The
+ * BLE half goes on after that, until bt_scan_stop(). */
 int           bt_scan(void);
+/* 1 once the last bt_scan() has finished, else 0. */
 int           bt_scan_is_done(void);
 /* Copy up to `max` scan results into the caller's `buf`.  Returns the number
  * copied (0..max) or -1 on a bad argument.  Safe to call while a scan runs. */
@@ -124,6 +130,7 @@ int           bt_copy_scan_results(bt_scan_result_t *buf, int max);
 /* Deprecated: returns the live kernel buffer with no lock, so entries can be
  * torn while a scan is running.  Use bt_copy_scan_results() instead. */
 int           bt_get_scan_results(const bt_scan_result_t **out, int *out_count);
+/* A name for the class, e.g. "phone"; "unknown" if there is none. */
 const char   *bt_devclass_str(bt_devclass_t cls);
 
 /* --- Continuous scanning --------------------------------------------------

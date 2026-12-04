@@ -38,11 +38,15 @@ typedef enum {
 /* -------------------------------------------------------------------------
  * ioctl command codes
  * ------------------------------------------------------------------------- */
-#define IOCTL_TIMER_GET_TICK    0x0100u   /* arg: uint32_t * — fills tick_count  */
-#define IOCTL_TIMER_GET_US      0x0101u   /* arg: uint64_t * — fills time_us_64  */
-#define IOCTL_GPIO_SET_DIR      0x0200u   /* arg: uint32_t pin | (dir << 16)     */
-#define IOCTL_GPIO_SET_VAL      0x0201u   /* arg: uint32_t pin | (val << 16)     */
-#define IOCTL_GPIO_GET_VAL      0x0202u   /* arg: uint32_t * — fills pin value   */
+#define IOCTL_TIMER_GET_TICK    0x0100u   /* arg: uint32_t * — ms since the scheduler started */
+#define IOCTL_TIMER_GET_US      0x0101u   /* arg: uint64_t * — us since reset    */
+
+/* arg: uint32_t *, pointing at a word that holds the pin number plus, for the
+ * SET commands, the new setting << 16.  A pin that belongs to the display, the
+ * LED or the radio, or that a peripheral uses, can be read but not changed. */
+#define IOCTL_GPIO_SET_DIR      0x0200u   /* pin | (dir << 16), 1 = output       */
+#define IOCTL_GPIO_SET_VAL      0x0201u   /* pin | (val << 16)                   */
+#define IOCTL_GPIO_GET_VAL      0x0202u   /* pin; the word becomes 0 or 1        */
 #define IOCTL_FLASH_GET_UID     0x0500u   /* arg: uint8_t[FLASH_UID_SIZE] — fills ID */
 
 /* Size of the unique ID burned into every Pico's QSPI flash chip. */
@@ -51,7 +55,7 @@ typedef enum {
 #ifdef PICOOS_DISPLAY_ENABLE
 /* Display IOCTL commands (0x0300–0x030F) --------------------------------- */
 #define IOCTL_DISP_CLEAR        0x0300u  /* arg: NULL — fill FB with bg color   */
-#define IOCTL_DISP_FLUSH        0x0301u  /* arg: NULL — push entire FB to panel */
+#define IOCTL_DISP_FLUSH        0x0301u  /* arg: NULL — send changed rows to panel */
 #define IOCTL_DISP_SET_BG       0x0302u  /* arg: uint8_t *  — new background    */
 #define IOCTL_DISP_DRAW_PIXEL   0x0303u  /* arg: disp_pixel_arg_t *             */
 #define IOCTL_DISP_DRAW_LINE    0x0304u  /* arg: disp_line_arg_t *              */
@@ -67,7 +71,9 @@ typedef enum {
 #define DISP_BTN_X  (1u << 2)   /* GPIO 14 */
 #define DISP_BTN_Y  (1u << 3)   /* GPIO 15 */
 
-/* ioctl argument structs -------------------------------------------------- */
+/* ioctl argument structs --------------------------------------------------
+ * Pixels outside the panel are skipped.  scale is 1-4 (0 counts as 1) times
+ * the 8x8 font.  filled is 0 for an outline. */
 typedef struct { uint16_t x, y; uint8_t color, _pad;                       } disp_pixel_arg_t;
 typedef struct { uint16_t x0,y0,x1,y1; uint8_t color, _pad;               } disp_line_arg_t;
 typedef struct { uint16_t x,y,w,h; uint8_t color,filled,_pad1,_pad2;      } disp_rect_arg_t;
@@ -98,8 +104,28 @@ typedef struct {
  * Device manager API
  * ------------------------------------------------------------------------- */
 
+/* Set up the console lock, the display and the LED.  Called once by main(). */
 void      dev_init(void);
+
+/* The descriptor of a device, or NULL for a bad id. */
 device_t *dev_get(dev_id_t id);
+
+/* Call the driver of device id.  All but dev_close() return -1 for a bad id
+ * and for what the device cannot do.  Otherwise dev_open() and dev_ioctl()
+ * return 0, and dev_read() and dev_write() the number of bytes.
+ *
+ *              read                         write
+ *   console    what was typed, never waits  text
+ *   timer      the time in us (8 bytes)     -
+ *   flash      -                            -
+ *   gpio       -                            -
+ *   display    -                            RGB332 pixels, from where the last
+ *                                           write ended; dev_open() goes back
+ *                                           to the top left
+ *   led        -                            3 bytes: R, G, B
+ *
+ * Only the LED has to be opened before its ioctls.  Only the console has a
+ * lock: threads that share another device must take turns themselves. */
 int       dev_open(dev_id_t id);
 int       dev_read(dev_id_t id, uint8_t *buf, uint32_t len);
 int       dev_write(dev_id_t id, const uint8_t *buf, uint32_t len);

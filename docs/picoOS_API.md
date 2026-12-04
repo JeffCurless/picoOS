@@ -26,6 +26,21 @@ optional Bluetooth scanning support.
   `EXC_RETURN` per-thread in `tcb_t.exc_return` so the correct exception frame size
   (basic 8-word or extended 26-word FP frame) is used on every context switch.
 
+### Which functions to use
+
+| You are writing | Use |
+|-----------------|-----|
+| An app (`src/apps/`, or a project's own apps) | Sections 2 to 9. Apps never call the Pico SDK, lwIP or the CYW43 driver, and do not include `arch.h` |
+| A kernel module or driver | The same, plus [section 11](#11-kernel-internal-functions) |
+
+**Thread or callback.** Most functions may sleep, so call them only from a thread. Two
+kinds of code are not on a thread: `wifi_mcast_*` receive callbacks (an interrupt on
+core 0) and your own interrupt handlers. From there, call only functions that never wait:
+`mqueue_try_send`, `mqueue_try_recv`, `ksemaphore_signal`, `event_flags_set`,
+`event_flags_clear`, and `dev_ioctl()` on `DEV_TIMER`. Not `kmutex_trylock`: a mutex
+belongs to a thread. The callbacks of `wifi_scan_start()` and `bt_scan_start()` run on an
+ordinary thread and may call anything.
+
 ---
 
 ## 2. Application Model
@@ -113,12 +128,17 @@ Include: `src/kernel/syscall.h`
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `sys_yield` | `void sys_yield(void)` | Voluntarily surrender the CPU to the scheduler |
+| `sys_yield` | `void sys_yield(void)` | Give up the rest of the time slice. Threads of equal or higher priority run first; lower ones do not |
 | `sys_sleep` | `void sys_sleep(uint32_t ms)` | Sleep for at least `ms` milliseconds |
-| `sys_exit` | `void sys_exit(int code)` | Exit the current thread |
+| `sys_exit` | `void sys_exit(int code)` | End the calling **thread**. Does not return. Returning from the entry function does the same |
 | `sys_getpid` | `int sys_getpid(void)` | Return the current process ID |
 | `sys_gettid` | `int sys_gettid(void)` | Return the current thread ID |
-| `sys_getcore` | `int sys_getcore(void)` | Return the core (0 or 1) the caller is running on now |
+| `sys_getcore` | `int sys_getcore(void)` | Return the core (0 or 1) the caller is running on now. The next call can differ unless the thread is pinned |
+
+A process ends when its last thread does, so `sys_exit()` leaves the other threads of an
+app running. Before a thread ends, release its mutexes and free its memory: neither is
+done for it. (A *kill* does wait for mutexes, see 3.6.) Open files are closed once the
+whole process is gone.
 
 ### 3.2 Spawning Processes and Threads
 
@@ -156,7 +176,7 @@ range, so a freed PID is not reused straight away. Pass the result to
 
 | PIDs | Used by |
 |------|---------|
-| 1 (`PID_KERNEL`) | kernel process: `idle`, `idle1`, `wifi-poll`, `btn-mon` |
+| 1 (`PID_KERNEL`) | kernel process: `idle`, `idle1`, `wifi-poll`, `btn-mon`, `netcon` |
 | 2 (`PID_SHELL`) | shell process |
 | 3–9 | reserved (kernel range, `PID_KERNEL_MIN`..`PID_KERNEL_MAX`) |
 | 10–49 (`PID_RANGE_SPAWN`) | `SYS_SPAWN` |
@@ -179,8 +199,17 @@ tcb_t *task_create_thread(pcb_t      *proc,
 ```
 
 Allocates a TCB and a stack from the kernel heap. Returns `NULL` if the thread pool
-(`MAX_THREADS = 32`) or heap is exhausted, or if `proc` has been killed. The new thread enters `THREAD_READY` and the
-scheduler will pick it up.
+(`MAX_THREADS = 32`) or heap is exhausted, if `stack_size` is below `MIN_STACK_SIZE`
+(256 B), or if `proc` has been killed. The new thread enters `THREAD_READY` and the
+scheduler will pick it up. If `entry` returns, the thread ends.
+
+| Parameter | Meaning |
+|-----------|---------|
+| `proc` | The process it belongs to. For your own: `task_find_process((uint32_t)sys_getpid())` |
+| `name` | Copied; at most 15 characters are kept |
+| `entry`, `arg` | `entry(arg)` is the thread's code. `arg` is not copied, so it must outlive the thread's use of it: not a local variable of a function that returns |
+| `priority` | 0 (highest) to 7 |
+| `stack_size` | Bytes, rounded up to a multiple of 8. 0 is **not** a default here (it is in `app_table[]`): pass `DEFAULT_STACK_SIZE` |
 
 ```c
 tcb_t *task_create_thread_on(pcb_t *proc, const char *name, void (*entry)(void *), void *arg,
@@ -197,12 +226,17 @@ that the thread is still there.
 To spawn via the syscall interface (e.g., from inside a running thread):
 
 ```c
-// Spawn a new process
+// Spawn a new process with one thread: priority 4, 2 KB stack, any core.
+// Returns its PID, or -1.
 syscall_dispatch(SYS_SPAWN, (uint32_t)name, (uint32_t)entry, (uint32_t)arg, 0);
 
-// Add a thread to an existing process
+// Add a thread named "thread" to an existing process, with the same settings.
+// Returns its TID, or -1.
 syscall_dispatch(SYS_THREAD_CREATE, pid, (uint32_t)entry, (uint32_t)arg, 0);
 ```
+
+If the thread made by `SYS_THREAD_CREATE` ends at once, the TID returned can be wrong
+(issue #56 in [issues.md](issues.md)).
 
 ### 3.3 Finding Threads and Processes
 
@@ -214,7 +248,18 @@ pcb_t *task_find_process(uint32_t pid);
 pcb_t *task_get_kernel_proc(void);
 ```
 
-Returns `NULL` if not found.  `task_get_kernel_proc()` is safe to call after
+Returns `NULL` if not found.  The pointer is good only while that thread or process
+lives, and nothing keeps it alive: its slot is reused when it ends.  It is always safe for
+your own process.  For any other, use it at once, or remember the number and look it up
+again.  A TID is never reused, but a PID is, so to remember a process keep its serial too:
+
+```c
+uint32_t serial = task_process_serial(pid);   // 0 = no live process has this PID
+...
+bool same = task_process_serial(pid) == serial;   // false once it has ended
+```
+
+`task_get_kernel_proc()` is safe to call after
 `task_create_process("kernel", 1u)` runs in `main.c`; kernel modules (e.g. the WiFi
 poll thread) use it to create threads without needing a PCB pointer passed in.
 
@@ -314,15 +359,32 @@ be freed.
 ### 3.7 Additional Task API
 
 ```c
-// Raw slot access — used by 'ps' and 'threads' shell commands
-// Returns the TCB/PCB at index idx, or NULL if the slot is empty
+// Walk every thread or process, as 'ps' and 'threads' do: idx runs from 0 to
+// MAX_THREADS - 1 or MAX_PROCESSES - 1.  NULL = empty slot or bad index.
 tcb_t *task_get_thread_slot(int idx);
 pcb_t *task_get_process_slot(int idx);
 
-// Release a TCB or PCB back to the static pool
-void task_free_thread(tcb_t *t);
+// Deepest the thread's stack has ever been, in bytes
+uint32_t task_stack_used(const tcb_t *t);
+
+// Give back a process that task_create_process() made but whose first thread
+// could not be created.  A process that has had threads frees itself.
 void task_free_process(pcb_t *p);
 ```
+
+Fields worth reading (never write them, except your own `affinity`):
+
+| `tcb_t` | Meaning |
+|---------|---------|
+| `tid`, `pid`, `name` | The thread, its process, its name (15 characters) |
+| `priority`, `affinity`, `state` | See 3.4 and 3.5 |
+| `stack_size` | Bytes |
+| `cpu_time_us` | CPU time used, counted in whole 1 ms ticks |
+
+| `pcb_t` | Meaning |
+|---------|---------|
+| `pid`, `name`, `serial` | The process, its name, and a number no other process ever gets |
+| `thread_count`, `alive` | Threads left; `false` once it was killed or its last thread called `sys_exit()` |
 
 ### 3.8 Boot Threads
 
@@ -383,6 +445,12 @@ You can create as many of them as you like without using up hardware locks.
 While the lock is held, interrupts are disabled on the local core only.
 Waiters block in the scheduler; they do not spin. See [locking.md](locking.md).
 
+**Initialise once.** Every object below must be initialised exactly once, before any
+thread uses it, and must stay in memory as long as anyone may use it. Initialising it
+again while a thread waits on it loses that thread for good. There is no destroy call.
+There is also no wait with a timeout; poll with `kmutex_trylock` or `mqueue_try_recv`
+and `sys_sleep` instead.
+
 ### 4.0 Spinlock
 
 Low-level building block used internally by all higher-level primitives.  Most
@@ -411,9 +479,11 @@ panics when none are left.  Use a `kmutex_t` instead — it costs no hardware lo
 The plain `spinlock_acquire`/`spinlock_release` pair has no callers in the kernel
 and is only safe if no interrupt handler on the same core takes the same lock.
 
-The
-`PICOOS_LOCK_DEBUG` build adds a timeout: if the lock is held for more than
-`PICOOS_LOCK_TIMEOUT_MS` (default 5 000 ms), `lock_deadlock_panic()` is called.
+
+A core waits for a spinlock for as long as it takes.  The `PICOOS_LOCK_DEBUG` build does
+not change that: its timeout (`PICOOS_LOCK_TIMEOUT_MS`, default 5 000 ms) is for threads
+blocked on the primitives below.  When one waits longer, `lock_deadlock_panic()` reports
+who waits, where, and who holds the lock, and stops the system.
 
 ### 4.1 Mutex (non-recursive)
 
@@ -432,7 +502,8 @@ if (kmutex_trylock(&m)) {   // never blocks; false = already held
 
 Blocked threads are woken in FIFO order, but a woken thread re-checks the lock, so a
 thread arriving at that moment can take it first.  Locking a mutex you already hold
-blocks forever, and `kmutex_unlock` does not check the caller is the owner.
+blocks forever, and `kmutex_unlock` does not check the caller is the owner.  Use a mutex
+only from threads, and never end a thread that holds one.
 
 ### 4.2 Semaphore (counting)
 
@@ -443,6 +514,9 @@ ksemaphore_init(&s, initial_count);
 ksemaphore_wait(&s);    // P() — decrement; blocks if count reaches 0
 ksemaphore_signal(&s);  // V() — increment; wakes a blocked waiter if any
 ```
+
+`ksemaphore_wait` blocks while the count is 0; the count never goes below that.  There is
+no upper limit.  `ksemaphore_signal` never waits.
 
 ### 4.3 Event Flags (32-bit bitmask)
 
@@ -458,6 +532,11 @@ uint32_t bits = event_flags_wait(&e, mask, wait_for_all);
 //   wait_for_all = true  : ALL bits in mask must be set
 //   wait_for_all = false : ANY bit in mask is sufficient
 ```
+
+Waiting does **not** clear the flags, so the next wait returns at once until someone
+calls `event_flags_clear`.  Clear a flag before you look at what it announces, not after,
+or you can erase one that was set in between.  `event_flags_set` wakes every thread whose
+condition is now met.
 
 ### 4.4 Message Queue (ring buffer)
 
@@ -476,6 +555,10 @@ bool sent = mqueue_try_send(&q, &msg);   // false = queue was full
 bool got  = mqueue_try_recv(&q, &buf);   // false = queue was empty
 ```
 
+Every message is copied in and out, always `msg_size` bytes, so `msg` and `buf` must be at
+least that big.  A larger `msg_size` is cut to 64 without an error.  An `mqueue_t` is about
+1 KB whatever the message size: make it `static`, never a local variable.
+
 ---
 
 ## 5. I/O — Virtual File System (VFS)
@@ -483,11 +566,22 @@ bool got  = mqueue_try_recv(&q, &buf);   // false = queue was empty
 Include: `src/kernel/vfs.h`
 
 ```c
-int fd = vfs_open(path, mode);
-vfs_read(fd, buf, n);
-vfs_write(fd, buf, n);
-vfs_close(fd);
+int vfs_open(const char *path, int mode);
+int vfs_read(int fd, uint8_t *buf, uint32_t n);
+int vfs_write(int fd, const uint8_t *buf, uint32_t n);
+int vfs_close(int fd);
 ```
+
+| Function | Returns |
+|----------|---------|
+| `vfs_open` | A descriptor `>= 0`, or -1 |
+| `vfs_read` | Bytes read; 0 at the end of a file, or when a device has no data; -1 on error |
+| `vfs_write` | Bytes written, which is fewer than `n` if the file reaches 4 KB; -1 on error, or if the file is already full |
+| `vfs_close` | 0, or -1 if the fd is bad or the data could not be written to flash |
+
+Always check `vfs_write` **and** `vfs_close`.  There is no seek: each descriptor reads or
+writes on from where it stopped, so close and open the file again to start over.  All four
+calls take one lock for the whole system and may sleep.
 
 ### Open Mode Flags (OR-able)
 
@@ -497,10 +591,13 @@ vfs_close(fd);
 | `VFS_O_WRONLY` | 0x02 | Open for writing |
 | `VFS_O_RDWR` | 0x03 | Open for reading and writing |
 | `VFS_O_CREAT` | 0x04 | Create the file if it does not exist |
-| `VFS_O_TRUNC` | 0x08 | Truncate to zero length on open |
-| `VFS_O_APPEND` | 0x10 | Start writing at the end of the file |
+| `VFS_O_TRUNC` | 0x08 | Truncate to zero length on open. Only together with `WRONLY` or `RDWR` |
+| `VFS_O_APPEND` | 0x10 | Start at the end of the file. Only together with `WRONLY` or `RDWR` |
 
-`vfs_open` returns a non-negative file descriptor on success, or `-1` on failure.
+`vfs_open` fails if the file does not exist (without `VFS_O_CREAT`), if the file table or
+the descriptor table is full, if another file is open for writing, or if the name is bad.
+Without `VFS_O_TRUNC` or `VFS_O_APPEND`, writing starts at the beginning and replaces
+what is there, keeping the rest.
 A filesystem name is 1 to 15 characters (`FS_NAME_MAX - 1`) after an optional
 leading `/`; a longer or empty name fails instead of being stored cut short.
 Written data reaches flash at `vfs_close`; until then other descriptors (and `ls`)
@@ -523,14 +620,15 @@ int vfs_reap_orphans(void);   // close fds whose owner process is gone; returns 
 
 | Path | Device | Notes |
 |------|--------|-------|
-| `/dev/console` | USB CDC serial | Read (non-blocking) / write text |
-| `/dev/timer` | System timer | ioctl only |
-| `/dev/flash` | Raw flash | ioctl only |
-| `/dev/gpio` | GPIO pins | ioctl only |
-| `/dev/display` | ST7789 framebuffer | Requires `PICOOS_DISPLAY_ENABLE` |
-| `/dev/led` | RGB LED | Requires `PICOOS_LED_ENABLE` |
+| `/dev/console` | USB CDC serial | Read what has been typed (never waits; 0 = nothing) and write text |
+| `/dev/timer` | System timer | Read: the time in µs, 8 bytes (`uint64_t`). No write |
+| `/dev/flash` | Raw flash | Can be opened, but not read or written |
+| `/dev/gpio` | GPIO pins | Can be opened, but not read or written |
+| `/dev/display` | ST7789 framebuffer | Write RGB332 pixels, row by row; each open starts again at the top left. No read. Requires `PICOOS_DISPLAY_ENABLE` |
+| `/dev/led` | RGB LED | Write 3 bytes, R G B. Opening and closing it turn the LED off. Requires `PICOOS_LED_ENABLE` |
 
-All other paths are forwarded to the filesystem layer.
+The open mode is ignored for devices.  There is no ioctl through a descriptor: use
+`dev_ioctl()` (section 6).  All other paths are forwarded to the filesystem layer.
 
 ---
 
@@ -541,8 +639,19 @@ Include: `src/kernel/dev.h`
 Devices can be accessed directly via `dev_ioctl()` without going through VFS:
 
 ```c
-int dev_ioctl(dev_id_t id, uint32_t cmd, void *arg);
+int  dev_ioctl(dev_id_t id, uint32_t cmd, void *arg);   // 0, or -1
+int  dev_open(dev_id_t id);                              // 0, or -1
+int  dev_read(dev_id_t id, uint8_t *buf, uint32_t len);          // as vfs_read
+int  dev_write(dev_id_t id, const uint8_t *buf, uint32_t len);   // as vfs_write
+void dev_close(dev_id_t id);
 ```
+
+`id` is `DEV_CONSOLE`, `DEV_TIMER`, `DEV_FLASH`, `DEV_GPIO`, `DEV_DISPLAY` or `DEV_LED`.
+The last two exist only in builds with that hardware, so test `#ifdef
+PICOOS_DISPLAY_ENABLE` or `PICOOS_LED_ENABLE`.  An unknown command, or a `NULL` argument
+where one is needed, returns -1.  Only the LED needs `dev_open()` before its ioctls.
+Except for the console, devices have no lock: if two threads use the same one, they must
+take turns with a mutex of their own.
 
 ### 6.1 Timer
 
@@ -556,8 +665,8 @@ dev_ioctl(DEV_TIMER, IOCTL_TIMER_GET_US, &us);       // absolute time in µs
 
 | Command | Arg type | Description |
 |---------|----------|-------------|
-| `IOCTL_TIMER_GET_TICK` (0x0100) | `uint32_t *` | Fills scheduler tick count |
-| `IOCTL_TIMER_GET_US` (0x0101) | `uint64_t *` | Fills absolute time in microseconds |
+| `IOCTL_TIMER_GET_TICK` (0x0100) | `uint32_t *` | Milliseconds since the scheduler started. Wraps after 49 days |
+| `IOCTL_TIMER_GET_US` (0x0101) | `uint64_t *` | Microseconds since reset |
 
 ### 6.2 GPIO
 
@@ -568,14 +677,14 @@ cast to a pointer, makes the driver read from a bogus address.)
 ```c
 uint32_t w;
 
-// Set pin 25 as output
-w = 25u | (1u << 16);
+// Set pin 22 as output
+w = 22u | (1u << 16);
 dev_ioctl(DEV_GPIO, IOCTL_GPIO_SET_DIR, &w);
 
-// Drive pin 25 high, then low
-w = 25u | (1u << 16);
+// Drive pin 22 high, then low
+w = 22u | (1u << 16);
 dev_ioctl(DEV_GPIO, IOCTL_GPIO_SET_VAL, &w);
-w = 25u;
+w = 22u;
 dev_ioctl(DEV_GPIO, IOCTL_GPIO_SET_VAL, &w);
 
 // Read pin 15: put the pin number in the word; it is replaced by 0 or 1
@@ -610,7 +719,8 @@ Reading any pin is allowed, so an app can read a Display Pack button.
 
 ### 6.3 Display (requires `PICOOS_DISPLAY_ENABLE`)
 
-Include: `src/drivers/display.h` for constants and arg structs.
+Include: `src/kernel/dev.h` for the commands and arg structs, and `src/drivers/display.h`
+for colours, the panel size and pin numbers.
 
 Panel dimensions depend on the compile-time flag:
 - Default (`PICOOS_DISPLAY_PACK2` not set): ST7789 **240×135**, ~32 KB framebuffer
@@ -680,6 +790,20 @@ if (btns & DISP_BTN_Y) { /* Y pressed */ }
 | 2 | `DISP_BTN_X` | 14 |
 | 3 | `DISP_BTN_Y` | 15 |
 
+**Drawing rules**
+
+- (0, 0) is the top left. Drawing changes only the framebuffer: call
+  `IOCTL_DISP_FLUSH` to show it. A flush sends all rows between the first and the last
+  one that changed.
+- Pixels outside the panel are skipped.
+- Text uses an 8×8 font, `scale` 1 to 4 (0 counts as 1). The background colour `bg` is
+  always drawn. Text wraps at the right edge and at `\n`, back to the starting `x`, and stops
+  at the bottom. Characters outside ASCII 0x20–0x7E show as `?`.
+- A rectangle covers `w` × `h` pixels from its top left corner; `filled` 0 draws only the
+  outline.
+- The panel is started at boot, so no `dev_open()` is needed. There is no lock: let one
+  thread do the drawing.
+
 **Arg structs** (from `src/kernel/dev.h`):
 
 ```c
@@ -693,6 +817,8 @@ typedef struct { uint16_t width, height;                                     } d
 ### 6.4 LED (requires `PICOOS_LED_ENABLE`)
 
 ```c
+dev_open(DEV_LED);             // sets up the pins, LED off.  Needed once, first
+
 // Set LED color (packed 0x00RRGGBB)
 uint32_t color = 0x00FF0000u;  // red
 dev_ioctl(DEV_LED, IOCTL_LED_SET_RGB, &color);
@@ -705,6 +831,8 @@ dev_ioctl(DEV_LED, IOCTL_LED_OFF, NULL);
 |---------|------|----------|-------------|
 | `IOCTL_LED_SET_RGB` | 0x0400 | `uint32_t *` packed as `0x00RRGGBB` | Set LED color |
 | `IOCTL_LED_OFF` | 0x0401 | ignored | Turn LED off |
+
+`dev_close(DEV_LED)` turns the LED off and lets go of its PWM; open it again to use it.
 
 ### 6.5 WiFi (requires `PICOOS_WIFI_ENABLE` — pico_w / pico2_w builds only)
 
@@ -728,19 +856,24 @@ while (!wifi_scan_is_done()) { sys_sleep(50); }
 
 // Copy the results out.  Safe while a scan is still running; returns the
 // number copied (0..max) or WIFI_ERR_ARG.  Keep the buffer static — 16
-// entries is 704 bytes, a third of a default thread stack.
+// entries is 832 bytes, 40% of a default thread stack.
 static wifi_scan_result_t nets[WIFI_MAX_SCAN_RESULTS];
 int n = wifi_copy_scan_results(nets, WIFI_MAX_SCAN_RESULTS);
 
-// Connect to an AP (blocks up to 10 seconds)
-int rc = wifi_connect("MyNetwork", "password");  // rc == 0 on success
+// Connect to an AP and get an address by DHCP.  Blocks until that is done or has
+// failed: up to 3 tries of 10 s, so about 30 s.  0, or a negative code.  WPA2 only.
+int rc = wifi_connect("MyNetwork", "password");
 
 // Connect to an open AP
 int rc = wifi_connect("OpenNetwork", "");
 
 // A name that is not 1 to WIFI_SSID_MAX (32) characters: WIFI_ERR_ARG
 
-// Disconnect
+// The board's address as text, "0.0.0.0" without one.  The string is in one
+// static buffer that the next call, from any thread, overwrites.
+const char *ip = wifi_get_ip_str();
+
+// Disconnect.  Always returns 0
 wifi_disconnect();
 
 // STA MAC address
@@ -752,11 +885,11 @@ wifi_get_mac(mac);                               // 0 on success
 
 | Value | Meaning |
 |-------|---------|
-| `WIFI_STATE_DOWN` | Radio initialised, no AP association |
+| `WIFI_STATE_DOWN` | Radio on, not connected. Also after a working link drops: nothing reconnects by itself |
 | `WIFI_STATE_SCANNING` | One-shot scan in progress, with no link. A scan while connected or connecting leaves those states as they are |
 | `WIFI_STATE_CONNECTING` | Association attempt in progress |
 | `WIFI_STATE_UP` | Associated and link is up |
-| `WIFI_STATE_ERROR` | Last operation failed or link dropped unexpectedly |
+| `WIFI_STATE_ERROR` | The last `wifi_connect()` failed. The next `wifi_scan()` sets it back to `DOWN` |
 
 **Shell command:**
 
@@ -766,6 +899,8 @@ wifi scan                        — scan and list visible APs (SSID, RSSI, chan
 wifi watch [n]                   — continuous scan: print n windows (default 5), then stop
 wifi connect <ssid> [password]   — connect to an AP
 wifi disconnect                  — drop the current connection
+wifi ap [<ssid> <password> [ch]] — the board's own network and the shell on it (below)
+wifi ap off                      — stop both
 ```
 
 **`wifi_scan_result_t`** (from `src/kernel/wifi.h`):
@@ -776,9 +911,23 @@ typedef struct {
     uint8_t bssid[6];
     int16_t rssi;
     uint8_t channel;
-    uint8_t auth_mode;   // 0 = open, CYW43_AUTH_WPA2_AES_PSK = WPA2
-} wifi_scan_result_t;
+    uint8_t  auth_mode;   // WIFI_AUTH_* bits; 0 = open
+    int8_t   noise;       // dBm, 0 = unknown
+    int8_t   snr;         // dB,  0 = unknown
+    uint16_t beacon_tu;   // beacon interval in TU (1.024 ms)
+    uint16_t capability;  // 802.11 capability field
+    uint8_t  max_rate;    // highest legacy rate, in 500 kb/s units
+    uint8_t  phy;         // WIFI_PHY_* bits
+} wifi_scan_result_t;     // 52 bytes
 ```
+
+| `auth_mode` bit | Meaning | `phy` bit | Meaning |
+|---|---|---|---|
+| `WIFI_AUTH_WEP` (1) | Privacy bit; also set by WPA and WPA2 networks | `WIFI_PHY_OFDM` (1) | 802.11g rates |
+| `WIFI_AUTH_WPA` (2) | WPA | `WIFI_PHY_HT` (2) | 802.11n |
+| `WIFI_AUTH_RSN` (4) | WPA2 or WPA3 | `WIFI_PHY_HT40` (4) | 40 MHz channel allowed |
+
+An empty `ssid` is a hidden network. These are not the `CYW43_AUTH_*` values of the driver.
 
 Up to `WIFI_MAX_SCAN_RESULTS` (16) results are stored internally, one per BSSID: repeat reports of the same BSS during a scan keep its strongest RSSI instead of using another slot.
 
@@ -799,7 +948,7 @@ taking one snapshot, `wifi_scan_start()` keeps the radio scanning back to back a
 the app one list per *window* — one scan pass, at most `WIFI_WINDOW_MAX_MS` (1000 ms).
 Firmware dwell times are shortened while it runs (25 ms active, 60 ms passive per
 channel), so a pass normally takes well under a second.  The list holds every network
-heard in that window, one entry per BSSID with its latest RSSI; a network that has gone
+heard in that window, one entry per BSSID with its strongest RSSI; a network that has gone
 quiet simply drops out of the next list.
 
 The handover is a buffer swap, not a copy: the kernel keeps three lists (being filled,
@@ -865,12 +1014,21 @@ sends no gateway or DNS server, so a computer that is also wired keeps its inter
 | `wifi_ap_is_up()` | `true` while it is on |
 | `wifi_ap_clients()` | Number of computers joined |
 
+Starting it while it is up replaces the network and drops whoever had joined. The radio
+has one channel, so using `wifi_connect()` at the same time can move or disturb it.
+
 **The shell over WiFi** (`kernel/netcon.h`, same option).  `netcon_start()` listens on TCP port 7777 of
 that network, and `netcon_stop()` ends it.  It is a second console beside USB: output goes
 to both, and both can type.  There is no log-in, so the network's password is the only
 protection.  One computer can connect at a time.  Printing never waits for the network: if
 the 4 KB buffer fills, output is dropped and `[some output was lost]` is sent.  A computer
 that vanishes is dropped after about 15 s.
+
+| Function | Returns |
+|----------|---------|
+| `netcon_start()` | `0`, `WIFI_ERR_ARG` (the network is not up), `WIFI_ERR_NOMEM` or `WIFI_ERR_BIND` |
+| `netcon_stop()` | — Call it before `wifi_ap_stop()` |
+| `netcon_connected()` | `true` while a computer is connected |
 
 From the shell, `wifi ap <ssid> <password> [channel]` starts both and `wifi ap off` stops
 them.  On the computer, join the network and run
@@ -904,12 +1062,17 @@ if (sock >= 0) {
 |-------|-------|---------|
 | `WIFI_ERR_ARG` | -1 | Bad argument or handle, or link not up |
 | `WIFI_ERR_NOSOCK` | -2 | All `WIFI_MCAST_MAX_SOCKETS` (2) in use |
-| `WIFI_ERR_NOMEM` | -3 | lwIP out of memory |
+| `WIFI_ERR_NOMEM` | -3 | Out of memory: lwIP, or no room for a new thread |
 | `WIFI_ERR_BIND` | -4 | Port already bound |
 | `WIFI_ERR_JOIN` | -5 | IGMP join failed |
-| `WIFI_ERR_SEND` | -6 | lwIP rejected the datagram |
+| `WIFI_ERR_SEND` | -6 | lwIP could not send the datagram |
 | `WIFI_ERR_BUSY` | -7 | `wifi_scan()` / `wifi_scan_start()`: a scan is already running |
 | `WIFI_ERR_STOPPED` | -8 | `wifi_scan_wait()`: continuous scanning is not running |
+
+The driver's own error codes are negative too, and overlap with these.  `wifi_scan()`,
+`wifi_scan_start()` and `wifi_connect()` can return either, so test for `0` first and treat
+the rest as a hint.  `wifi_connect()` returns -1 both for a bad name and when every try
+failed.
 
 Sockets are not owned by a process.  An app that may be killed should keep its handle
 in a `static int` initialised to `-1` and close it on its next start.
@@ -943,7 +1106,7 @@ bt_state_t s = bt_get_state();
 // Returns: BT_STATE_OFF, BT_STATE_IDLE, BT_STATE_SCANNING, or BT_STATE_ERROR
 
 // Start a simultaneous Classic inquiry (~6.4 s) + BLE active scan.
-// Returns -1 if the radio is off or a scan is already running.
+// Returns 0, or -1 if the radio is off or a scan (of either kind) is running.
 bt_scan();
 
 // Poll for completion (or sleep-loop as shown in cmd_bt)
@@ -952,12 +1115,13 @@ while (!bt_scan_is_done()) { sys_sleep(100); }
 // Copy the results out (safe while a scan is still running).  Returns the
 // number copied (0..max) or -1 on a bad argument.  BLE results keep arriving
 // after bt_scan_is_done(), and Classic names fill in as name requests return,
-// so copy again for the latest view.
+// so copy again for the latest view.  Keep the buffer static: 20 entries is
+// 2400 bytes, more than a default stack.
 static bt_scan_result_t results[BT_MAX_SCAN_RESULTS];
 int count = bt_copy_scan_results(results, BT_MAX_SCAN_RESULTS);
 for (int i = 0; i < count; i++) {
     const bt_scan_result_t *r = &results[i];
-    // r->addr[6]          — device address (big-endian byte order)
+    // r->addr[6]          — device address, last byte first: print addr[5] .. addr[0]
     // r->name             — device name (empty string if unavailable)
     // r->rssi             — signal strength in dBm
     // r->type             — BT_DEVTYPE_CLASSIC or BT_DEVTYPE_BLE
@@ -1003,8 +1167,8 @@ bt watch [n]  — continuous scan: print n 1-second windows (default 5), then st
 
 ```c
 typedef struct {
-    uint8_t       addr[6];           /* device address — bytes [5:0] = MSB:LSB */
-    char          name[32];          /* device name; empty string if not available */
+    uint8_t       addr[BT_ADDR_LEN]; /* 6 bytes, last first: addr[5] is printed first */
+    char          name[BT_NAME_LEN]; /* 32 bytes; empty string if not available */
     int8_t        rssi;              /* dBm, BT_RSSI_UNKNOWN (-127) if absent */
     bt_devtype_t  type;              /* BT_DEVTYPE_CLASSIC or BT_DEVTYPE_BLE */
     bt_devclass_t dev_class;         /* major device class */
@@ -1013,8 +1177,35 @@ typedef struct {
     uint8_t       flags;             /* AD flags, BT_FLAGS_NONE if absent */
     uint16_t      company_id;        /* manufacturer ID, BT_COMPANY_NONE if absent */
     uint16_t      service_uuid;      /* first 16-bit service UUID, BT_SERVICE_NONE if absent */
-} bt_scan_result_t;
+    uint8_t       addr_type;         /* BLE: BT_ADDR_PUBLIC or BT_ADDR_RANDOM;
+                                        Classic: BT_ADDR_TYPE_NONE */
+    uint8_t       adv_type;          /* BLE: BT_ADV_*; otherwise BT_ADV_TYPE_NONE */
+    uint16_t      appearance;        /* GAP Appearance, BT_APPEARANCE_NONE if absent */
+    uint32_t      uuid32;            /* first 32-bit service UUID, or the top 32 bits of a
+                                        128-bit one; BT_UUID32_NONE if absent */
+    uint16_t      pkt_count;         /* reports heard in this window or scan */
+    uint16_t      svc_data_uuid;     /* UUID that svc_data[] belongs to */
+    uint8_t       svc_data_len;      /* valid bytes in svc_data[], 0 = none */
+    uint8_t       mfr_data_len;      /* valid bytes in mfr_data[], 0 = none */
+    uint8_t       svc_data[BT_SVC_DATA_LEN];   /* 16: Service Data after the UUID */
+    uint8_t       mfr_data[BT_MFR_DATA_LEN];   /* 24: manufacturer data after company_id */
+    uint16_t      did_source;        /* Classic Device ID: BT_DID_SRC_*, BT_DID_NONE if absent */
+    uint16_t      did_vendor;
+    uint16_t      did_product;
+    uint16_t      did_version;
+} bt_scan_result_t;                  /* 120 bytes */
 ```
+
+| Constant | Meaning |
+|----------|---------|
+| `BT_ADV_IND` (0) | Connectable and scannable |
+| `BT_ADV_DIRECT_IND` (1) | Connectable, meant for one device |
+| `BT_ADV_SCAN_IND` (2) | Scannable, not connectable |
+| `BT_ADV_NONCONN_IND` (3) | Neither: a beacon |
+| `BT_DID_SRC_BT_SIG` (1), `BT_DID_SRC_USB_IF` (2) | `did_vendor` is a Bluetooth company ID, or a USB vendor ID |
+
+A `BT_ADDR_RANDOM` address may change over time: phones do this, so the same phone can
+show up again as a new device.
 
 Up to `BT_MAX_SCAN_RESULTS` (20) devices are stored, one per address.  Repeat
 reports of a device during the scan refresh its `rssi` with the latest reading.  Classic
@@ -1065,6 +1256,17 @@ if (bt_scan_start(NULL, NULL) == 0) {                   // or bt_scan_start(cb, 
 | `bt_scan_wait(&list)` | `0`, `BT_ERR_STOPPED`, or `BT_ERR_ARG` |
 | `bt_scan_stop()` | — ends continuous mode, or cuts a one-shot scan short and stops its BLE scan |
 | `bt_scan_running()` | `true` while continuous mode is on |
+
+| Error | Value | Meaning |
+|-------|-------|---------|
+| `BT_ERR_ARG` | -1 | Bad argument |
+| `BT_ERR_BUSY` | -2 | A scan or subscriber is already active |
+| `BT_ERR_NOTREADY` | -3 | Radio off, or not up yet |
+| `BT_ERR_NOMEM` | -4 | Could not create the listener thread |
+| `BT_ERR_STOPPED` | -5 | Continuous scanning is not running |
+
+`bt_scan()` and `bt_copy_scan_results()` only return -1.  `bt_get_scan_results()` is
+deprecated, like its WiFi counterpart.
 
 ---
 
@@ -1118,7 +1320,14 @@ fs_list(list_cb);
 
 // Delete a file
 fs_delete("myfile.txt");  // returns 0 on success, -1 if not found
+
+// Delete every file
+fs_format();
 ```
+
+The callback runs while the filesystem is locked.  It may print, but it must not open,
+read, write, delete or list files: that waits for itself forever.  Copy the names out and
+work on them afterwards.
 
 ### `fs_entry_t`
 
@@ -1151,8 +1360,17 @@ Include: `src/shell/shell.h`
 
 Call `shell_register_cmd()` from a kernel module's init function, called from `main.c`
 before `sched_start()` (this is what `wifi_init()` and the display/LED drivers do).
+A project built on picoOS defines `picoos_project_init()` instead and calls it there.
 The command table has no lock, so do not register commands from app threads while the
 shell is running.
+
+```c
+void picoos_project_init(void);   // yours to define; picoOS's own does nothing
+```
+
+The shell calls it once at boot, on its own thread and 2 KB stack, after `AUTORUN=` and
+before the first prompt.  The filesystem is ready.  It must return soon.  See
+[project-submodule.md](project-submodule.md).
 
 ```c
 static int cmd_myapp(int argc, char **argv) {
@@ -1174,11 +1392,17 @@ static const shell_cmd_t my_cmd = {
 shell_register_cmd(&my_cmd);
 ```
 
+The shell splits the line at spaces: `argv[0]` is the command, and there are at most
+`SHELL_ARGC_MAX` (8) words in a line of up to `SHELL_LINE_MAX` (128) bytes.  Further words
+are ignored, and there is no quoting.  `argv` points into the shell's line buffer, so copy
+what must outlive the handler.  The descriptor itself is copied, but `name` and `help` are
+not.  The handler's return value is ignored; use 0 for success and -1 for an error.
+
 The handler runs on the shell thread, so a long-running command blocks the shell.
 Use `run` and an app for anything that should run in the background.
 
 `shell_register_cmd` returns `0` on success, `-1` if the command table is full
-(`SHELL_MAX_CMDS = 32`).
+(`SHELL_MAX_CMDS = 32`, including the built-in ones) or `cmd` is `NULL`.
 
 ### Output Functions
 
@@ -1193,13 +1417,23 @@ A thread that finds the console busy sleeps until its turn, for at most 1 s
 (`CONSOLE_WAIT_MS`).  Use these functions, not `printf`: `printf` does not take turns, and
 its output is lost if another thread was preempted while printing.
 
+### Reading a line
+
+```c
+int shell_readline(char *buf, uint32_t size);   // characters read, without the NUL
+```
+
+Echoes, handles backspace and returns when Enter is pressed.  Use it only inside a command
+handler, where the shell itself is not reading.  An app on its own thread would compete with
+the shell for every character.
+
 ### Launching Apps at Boot (`config.txt`)
 
 The shell reads `config.txt` from the filesystem once, when it starts:
 
 | Line | Effect |
 |------|--------|
-| `AUTORUN=<app>` | Spawn `<app>` from `app_table[]` at boot (PID 50–99, priority from the table, 2 KB stack, `arg = NULL`) |
+| `AUTORUN=<app>` | Spawn `<app>` from `app_table[]` at boot (PID 50–99, priority and stack size from the table, `arg = NULL`) |
 | `BUTTONA=<app>` … `BUTTONY=<app>` | Display builds: launch `<app>` when that Display Pack button is pressed (PID 200–299; a second press while it runs is ignored) |
 
 ```
@@ -1224,7 +1458,7 @@ The full list of keys is in
 Include: `src/kernel/mem.h`
 
 ```c
-void *p = kmalloc(size);  // 8-byte aligned; returns NULL on out-of-memory
+void *p = kmalloc(size);  // 8-byte aligned; NULL if out of memory or size is 0
 kfree(p);                  // adjacent free blocks are coalesced; safe with NULL
 
 uint32_t used, free_bytes, largest;
@@ -1234,10 +1468,16 @@ kmem_stats(&used, &free_bytes, &largest);
 // largest  — largest single contiguous free allocation available
 ```
 
+Any pointer passed to `kmem_stats` may be `NULL`.  The memory is not cleared.  There is one
+heap for everyone and no record of who owns a block, so what a thread does not free before
+it ends, or is killed, is lost until the next reset.  Use these functions, not
+`malloc`/`free`.
+
 Heap size: `HEAP_SIZE` is set per build variant by `PICOOS_HEAP_KB` in `src/CMakeLists.txt`: 128 KB on RP2350, 96 KB on RP2040, 64 KB on pico_w + Display Pack 2. It is shared between dynamic thread stacks and kernel objects.
 
-At peak (16 threads × `DEFAULT_STACK_SIZE`), thread stacks alone consume 32 KB of the
-heap, leaving ~32 KB for other allocations.
+The heap usually runs out before the thread table: 32 threads with `DEFAULT_STACK_SIZE`
+need 64 KB, the whole heap of a pico_w with Display Pack 2. The shell `mem` command shows
+what is left.
 
 ---
 
@@ -1245,26 +1485,30 @@ heap, leaving ~32 KB for other allocations.
 
 ### Syscall Numbers and Wrappers
 
-| Number | Constant | Wrapper | Description |
-|--------|----------|---------|-------------|
-| 0 | `SYS_SPAWN` | — | Spawn a new process (PID 10–49) |
-| 1 | `SYS_THREAD_CREATE` | — | Add a thread to a process |
-| 2 | `SYS_EXIT` | `sys_exit(code)` | Exit current thread |
-| 3 | `SYS_YIELD` | `sys_yield()` | Yield CPU |
-| 4 | `SYS_SLEEP` | `sys_sleep(ms)` | Sleep N milliseconds |
-| 5 | `SYS_OPEN` | — | Open a VFS path |
-| 6 | `SYS_READ` | — | Read from fd |
-| 7 | `SYS_WRITE` | — | Write to fd |
-| 8 | `SYS_CLOSE` | — | Close fd |
-| 9 | `SYS_MQ_SEND` | — | Send to message queue |
-| 10 | `SYS_MQ_RECV` | — | Receive from message queue |
-| 11 | `SYS_MUTEX_LOCK` | — | Lock a mutex |
-| 12 | `SYS_MUTEX_UNLOCK` | — | Unlock a mutex |
-| 13 | `SYS_GETPID` | `sys_getpid()` | Get process ID |
-| 14 | `SYS_GETTID` | `sys_gettid()` | Get thread ID |
-| 15 | `SYS_PS` | — | Process/thread list |
-| 16 | `SYS_KILL` | — | Kill thread by TID (-1 for a thread of PIDs 1–9) |
-| 17 | `SYS_GETCORE` | `sys_getcore()` | Get current core number |
+`int32_t syscall_dispatch(uint32_t num, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)`
+is a plain function call.  Cast pointers to `uint32_t`.  Arguments not listed are ignored
+(pass 0), and an unknown number returns -1.
+
+| Number | Constant | Wrapper | Arguments | Returns |
+|--------|----------|---------|-----------|---------|
+| 0 | `SYS_SPAWN` | — | name, entry, arg | PID (10–49), or -1 |
+| 1 | `SYS_THREAD_CREATE` | — | pid, entry, arg | TID, or -1 |
+| 2 | `SYS_EXIT` | `sys_exit(code)` | exit code | Does not return |
+| 3 | `SYS_YIELD` | `sys_yield()` | — | 0 |
+| 4 | `SYS_SLEEP` | `sys_sleep(ms)` | milliseconds | 0 |
+| 5 | `SYS_OPEN` | — | path, mode | As `vfs_open` |
+| 6 | `SYS_READ` | — | fd, buf, n | As `vfs_read` |
+| 7 | `SYS_WRITE` | — | fd, buf, n | As `vfs_write` |
+| 8 | `SYS_CLOSE` | — | fd | As `vfs_close` |
+| 9 | `SYS_MQ_SEND` | — | `mqueue_t *`, message | 0, after waiting for room |
+| 10 | `SYS_MQ_RECV` | — | `mqueue_t *`, buffer | 0, after waiting for a message |
+| 11 | `SYS_MUTEX_LOCK` | — | `kmutex_t *` | 0, once locked |
+| 12 | `SYS_MUTEX_UNLOCK` | — | `kmutex_t *` | 0 |
+| 13 | `SYS_GETPID` | `sys_getpid()` | — | PID |
+| 14 | `SYS_GETTID` | `sys_gettid()` | — | TID |
+| 15 | `SYS_PS` | — | — | 0. Prints the process list on the console |
+| 16 | `SYS_KILL` | — | tid | 0, or -1 (no such thread, or one of PIDs 1–9) |
+| 17 | `SYS_GETCORE` | `sys_getcore()` | — | 0 or 1 |
 
 ### Thread Affinity
 
@@ -1274,7 +1518,8 @@ heap, leaving ~32 KB for other allocations.
 | `THREAD_AFFINITY_C0` | 0 | Core 0 only |
 | `THREAD_AFFINITY_C1` | 1 | Core 1 only |
 
-Set via `CURRENT_TCB->affinity = THREAD_AFFINITY_C1;` (etc.) at thread start.  
+Choose it with `task_create_thread_on()`, or set your own with
+`CURRENT_TCB->affinity = THREAD_AFFINITY_C1;` (effective at the next switch).
 `CURRENT_TCB` is the calling thread (`task_current()`).
 
 ### Synchronization Primitives
@@ -1347,3 +1592,64 @@ Set via `CURRENT_TCB->affinity = THREAD_AFFINITY_C1;` (etc.) at thread start.
 | `BT_MAX_SCAN_RESULTS` | 20 | Max Bluetooth scan results stored |
 | `DISP_WIDTH` | 240 or 320 | Display width — 240 (Display Pack) / 320 (Display Pack 2) |
 | `DISP_HEIGHT` | 135 or 240 | Display height — 135 (Display Pack) / 240 (Display Pack 2) |
+
+---
+
+## 11. Kernel-internal functions
+
+For kernel modules and drivers. Apps do not need them. The comment at each declaration
+has the details.
+
+### Started by `main.c`, once
+
+`kmem_init`, `sync_init`, `task_init`, `dev_init`, `vfs_init`, `fs_init`, `demo_ipc_init`, `wifi_init`,
+`bt_init`, `sched_init` and `sched_start` on core 0, in that order, and
+`sched_init_core1` and `sched_start_core1` on core 1. The shell thread then calls
+`shell_init` and `shell_run`. `dev_init` calls `display_shell_register` and
+`led_shell_register`.
+
+### Scheduler (`kernel/sched.h`)
+
+| Function | Purpose |
+|----------|---------|
+| `sched_yield()`, `sched_sleep(ms)` | What `sys_yield` and `sys_sleep` call |
+| `sched_hold_preempt(hold)` | Put off preemption in a short section that holds an SDK lock or has stopped the other core |
+| `sched_block(t)`, `sched_unblock(t)` | Used by the blocking primitives in `sync.c` |
+| `sched_kill(t, tid, on_list)`, `sched_kill_point()` | The kill decision, and the kill put off until the last mutex is released. Use `task_kill_thread()` |
+| `sched_lock_acquire()`, `sched_lock_release(save)`, `sched_add_thread(t)` | Only for `task_create_thread_on()` |
+| `sched_remove_thread(t)` | Take a thread off its ready queue. No callers now |
+| `sched_next_thread()` | Called by PendSV to choose the next thread |
+| `lock_deadlock_panic(...)` | `PICOOS_LOCK_DEBUG` builds: report a lock held too long and stop |
+| `tick_count` | The millisecond counter. Apps read it with `IOCTL_TIMER_GET_TICK` |
+
+### Tasks and synchronisation (`kernel/task.h`, `kernel/sync.h`)
+
+| Function | Purpose |
+|----------|---------|
+| `task_free_thread(t)` | Free a thread that nothing can use any more. Only the scheduler and the kill code can know that: to end a thread, use `task_kill_thread()` |
+| `task_thread_state(t, tid, &state)` | The state of a thread, if the slot still holds it |
+| `sync_kill(t, tid)` | One try at a kill, taking the thread off its waiter list |
+| `sync_spinlock_report(&used, &total)` | Claimable hardware spinlocks in use, for `info` |
+| `kmutex_lock_dbg`, `ksemaphore_wait_dbg`, `event_flags_wait_dbg`, `mqueue_send_dbg`, `mqueue_recv_dbg` | `PICOOS_LOCK_DEBUG` builds: macros call these in place of the normal functions, adding the file and line |
+
+### Devices and files (`kernel/dev.h`, `kernel/vfs.h`, `kernel/fs.h`)
+
+| Function | Purpose |
+|----------|---------|
+| `dev_get(id)` | The `device_t` of a device (its name and functions), or `NULL` |
+| `dev_console_lock()`, `dev_console_unlock(locked)` | Take turns on the console. Needed around any direct use of the SDK's `printf` or `putchar_raw`; `shell_print()` does it for you |
+| `dev_console_poll()` | Run the USB code from a thread. Never call `tud_task()` directly |
+| `vfs_mount_dev(path, id)` | Give a device a path. 0, or -1 if all 8 mounts are taken. Only at boot: there is no lock |
+| `fs_open`, `fs_read`, `fs_write`, `fs_close` | What the VFS calls. Their descriptors are not VFS descriptors, and nobody closes them for a process that ends: use `vfs_*` |
+| `display_open`, `display_read`, `display_write`, `display_ioctl`, `display_close`, and the same five for `led_` | The drivers behind `DEV_DISPLAY` and `DEV_LED`. Use `dev_*` |
+
+To add a device: write its five functions, add an ID before `DEV_COUNT` in `dev.h`, an entry
+in `devices[]` in `dev.c`, and a `vfs_mount_dev()` line in `vfs_init()`.
+
+### Radio (`kernel/bluetooth.h`, `kernel/scanbuf.h`, `kernel/dhcpd.h`)
+
+| Function | Purpose |
+|----------|---------|
+| `bt_scan_poll()` | Called by `wifi-poll` every 10 ms to publish windows and restart the inquiry |
+| `scanbuf_init`, `scanbuf_publish`, `scanbuf_take` | Swap the three lists of a continuous scan. No locking of their own |
+| `dhcpd_init`, `dhcpd_handle` | Turn a DHCP request into a reply. No network code, so the host tests run them |

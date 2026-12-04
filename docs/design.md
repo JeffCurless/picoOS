@@ -107,7 +107,8 @@ only, for as long as it is held:
 | `THREAD_AFFINITY_C0` | 0 | Core 0 only |
 | `THREAD_AFFINITY_C1` | 1 | Core 1 only |
 
-An app sets affinity immediately at thread start via `CURRENT_TCB->affinity`.
+An app creates a pinned thread with `task_create_thread_on()`, or sets its own
+affinity at any time via `CURRENT_TCB->affinity`.
 The scheduler's `sched_next_thread()` skips threads whose affinity does not match
 the calling core.
 

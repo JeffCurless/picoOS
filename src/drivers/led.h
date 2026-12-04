@@ -36,7 +36,9 @@
 #define LED_PIN_B  8u
 
 /* -------------------------------------------------------------------------
- * Device driver interface
+ * Device driver interface — linked into devices[] in dev.c.  Use dev_open()
+ * and so on with DEV_LED; dev.h says what each call does.  Opening and closing
+ * both turn the LED off.  led_shell_register() is called by dev_init().
  * ------------------------------------------------------------------------- */
 int  led_open(void);
 int  led_read(uint8_t *buf, uint32_t len);

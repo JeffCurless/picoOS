@@ -18,14 +18,6 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* -------------------------------------------------------------------------
- * Kernel heap size
- *
- * Thread stacks are now allocated dynamically from this heap (kmalloc in
- * task_create_thread, kfree in task_free_thread).  The previous 64 KB static
- * stack_pool has been removed; this heap absorbs that budget while also
- * serving kernel object allocations.  Net SRAM saving: ~32 KB.
- * ------------------------------------------------------------------------- */
 /*
  * Kernel heap size.
  *
@@ -53,22 +45,24 @@ void kmem_init(void);
 
 /*
  * kmalloc — allocate at least `size` bytes from the kernel heap.
- *           Returns a pointer to the allocation, or NULL on failure.
- *           The returned memory is 8-byte aligned.
+ *           Returns NULL if size is 0 or no free block is big enough.
+ *           The memory is 8-byte aligned and not cleared.  No owner is
+ *           recorded: what a thread does not free is lost when it ends.
  */
 void *kmalloc(size_t size);
 
 /*
  * kfree — release a block previously returned by kmalloc.
- *         Adjacent free blocks are coalesced immediately.
+ *         Adjacent free blocks are coalesced immediately.  NULL is
+ *         ignored.  Any thread may free a block, but only once.
  */
 void kfree(void *ptr);
 
 /*
- * kmem_stats — fill in heap usage statistics.
- *   *used    — total bytes currently allocated (including headers)
- *   *free    — total free bytes (including headers of free blocks)
- *   *largest — size of the largest single contiguous free block (payload only)
+ * kmem_stats — fill in heap usage statistics.  Any pointer may be NULL.
+ *   *used       — total bytes currently allocated (including headers)
+ *   *free_bytes — total free bytes (including headers of free blocks)
+ *   *largest    — largest single kmalloc() that would succeed now
  */
 void kmem_stats(uint32_t *used, uint32_t *free_bytes, uint32_t *largest);
 

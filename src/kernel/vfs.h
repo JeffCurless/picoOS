@@ -37,7 +37,7 @@
  * File types
  * ------------------------------------------------------------------------- */
 typedef enum {
-    VFS_TYPE_FILE,   /* backed by the RAM/flash filesystem   */
+    VFS_TYPE_FILE,   /* backed by the flash filesystem, fs.c  */
     VFS_TYPE_DEV     /* backed by a device_t in the dev table */
 } vfs_type_t;
 
@@ -59,31 +59,39 @@ typedef struct {
  * VFS API
  * ------------------------------------------------------------------------- */
 
+/* Empty the tables and mount the standard devices.  Called once by main(). */
 void vfs_init(void);
 
 /*
  * vfs_open — open a file or device by path.
  *   Returns a non-negative fd on success, or -1 on failure.
- *   Device paths: /dev/console, /dev/timer, /dev/flash, /dev/gpio.
- *   All other paths are forwarded to the filesystem layer.
+ *   Device paths: /dev/console, /dev/timer, /dev/flash, /dev/gpio, and on
+ *   builds with that hardware /dev/display and /dev/led.  The mode is ignored
+ *   for them.
+ *   All other paths are forwarded to the filesystem layer: see fs_open().
+ *   This and the calls below may sleep: thread context only.
  */
 int vfs_open(const char *path, int mode);
 
 /*
  * vfs_read — read up to n bytes from fd into buf.
- *   Returns the number of bytes read, or -1 on error.
+ *   Returns the number of bytes read, or -1 on error.  0 means the end of a
+ *   file, or that a device has no data now: reading never waits for data.
  */
 int vfs_read(int fd, uint8_t *buf, uint32_t n);
 
 /*
  * vfs_write — write n bytes from buf to fd.
- *   Returns the number of bytes written, or -1 on error.
+ *   Returns the number of bytes written, or -1 on error.  That is fewer than
+ *   n if the file reaches its 4 KB limit, and -1 once it is full.  File data
+ *   reaches the flash in vfs_close().
  */
 int vfs_write(int fd, const uint8_t *buf, uint32_t n);
 
 /*
  * vfs_close — close an open file descriptor.
- *   Returns 0 on success, or -1 on error.
+ *   Returns 0 on success, or -1 if fd is not open or the data could not be
+ *   written to flash (the fd is closed all the same).
  */
 int vfs_close(int fd);
 
@@ -102,6 +110,8 @@ int vfs_reap_orphans(void);
 /*
  * vfs_mount_dev — register a device so it can be opened by path.
  *   e.g. vfs_mount_dev("/dev/console", DEV_CONSOLE)
+ *   Returns 0, or -1 if path is NULL or all 8 mounts are taken.  Takes no
+ *   lock: call it only during boot.
  */
 int vfs_mount_dev(const char *path, dev_id_t id);
 

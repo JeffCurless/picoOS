@@ -22,7 +22,8 @@
  * Globals — defined in sched.c, declared here for other modules
  * ------------------------------------------------------------------------- */
 
-/* Millisecond tick counter.  Incremented by isr_systick every 1 ms. */
+/* Milliseconds since the scheduler started.  Incremented by isr_systick on
+ * core 0; wraps after 49 days.  Apps read it with IOCTL_TIMER_GET_TICK. */
 extern volatile uint32_t tick_count;
 
 /* current_tcb[2] (per-core running TCB) is declared in task.h. */
@@ -61,7 +62,9 @@ void sched_start(void);
 /*
  * sched_yield — voluntarily surrender the CPU.  Triggers a PendSV
  *               exception so that sched_next_thread() picks the next
- *               ready thread before returning.
+ *               ready thread before returning.  That is the caller again
+ *               if no other thread of equal or higher priority is ready.
+ *               Thread context only.
  */
 void sched_yield(void);
 
@@ -131,7 +134,7 @@ void sched_kill_point(void);
 
 /*
  * sched_sleep — put the current thread to sleep for (at least) ms
- *               milliseconds, then yield the CPU.
+ *               milliseconds, then yield the CPU.  Thread context only.
  */
 void sched_sleep(uint32_t ms);
 

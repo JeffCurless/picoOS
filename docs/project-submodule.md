@@ -113,12 +113,12 @@ The headers are resolved via the `picoOS/src` include path, which picoOS adds au
 |--------|-----------------|
 | `kernel/syscall.h` | `sys_sleep(ms)`, `sys_yield()`, `sys_exit(code)`, `sys_getpid()`, `sys_gettid()`, `sys_getcore()` |
 | `kernel/sync.h` | Semaphores (`ksemaphore_t`), mutexes (`kmutex_t`), event flags (`event_flags_t`), message queues (`mqueue_t`) |
-| `kernel/task.h` | Extra threads (`task_create_thread`), `CURRENT_TCB->affinity` |
+| `kernel/task.h` | Extra threads (`task_create_thread`, or `task_create_thread_on` to pin one to a core), `CURRENT_TCB->affinity` |
 | `kernel/mem.h` | `kmalloc()` / `kfree()` (e.g. to free a `run` argument) |
 | `kernel/vfs.h` | File I/O — `vfs_open/read/write/close` |
 | `kernel/dev.h` | Device access — `dev_ioctl()`, device IDs (`DEV_DISPLAY`, etc.) |
-| `drivers/display.h` | Display drawing API (only when `PICOOS_DISPLAY_ENABLE=ON`) |
-| `drivers/led.h` | RGB LED API (only when `PICOOS_LED_ENABLE=ON`) |
+| `drivers/display.h` | Colours, panel size and pins; drawing goes through `dev_ioctl()` (only when `PICOOS_DISPLAY_ENABLE=ON`) |
+| `drivers/led.h` | RGB LED pins; use `dev_ioctl()` to set it (only when `PICOOS_LED_ENABLE=ON`) |
 | `shell/shell.h` | `shell_print(fmt, ...)`, `shell_println(str)` |
 | `kernel/wifi.h`, `kernel/bluetooth.h` | WiFi, multicast UDP, scan results via `wifi_copy_scan_results()` / `bt_copy_scan_results()` (pico_w / pico2_w only) |
 

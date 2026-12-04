@@ -20,8 +20,10 @@
 /* -------------------------------------------------------------------------
  * System call numbers
  *
- * These are the only way user (application) code should request kernel
- * services.  Keeping the list small makes it easy to audit.
+ * The services that could be reached through an SVC instruction if picoOS
+ * separated user code from the kernel.  It does not, so application code may
+ * also call kmutex_*, mqueue_*, vfs_*, dev_* and so on directly, and does.
+ * Arguments and results of each: docs/picoOS_API.md, section 10.
  * ------------------------------------------------------------------------- */
 typedef enum {
     SYS_SPAWN         = 0,
@@ -51,7 +53,9 @@ typedef enum {
  * For clarity we call it directly as a regular C function, which is
  * equivalent on a system without MPU enforcement.
  *
- * Returns 0 on success, or a negative errno-style code on failure.
+ * Pointers are passed cast to uint32_t.  Returns -1 on failure and for an
+ * unknown number.  Otherwise what the call produces (a PID, TID, fd, byte
+ * count or core number), or 0.
  * ------------------------------------------------------------------------- */
 int32_t syscall_dispatch(uint32_t num,
                          uint32_t a0,
@@ -65,31 +69,39 @@ int32_t syscall_dispatch(uint32_t num,
  * Application code should call these instead of syscall_dispatch directly.
  * ------------------------------------------------------------------------- */
 
+/* Give up the rest of the time slice. */
 static inline void sys_yield(void)
 {
     syscall_dispatch(SYS_YIELD, 0, 0, 0, 0);
 }
 
+/* Sleep for at least ms milliseconds. */
 static inline void sys_sleep(uint32_t ms)
 {
     syscall_dispatch(SYS_SLEEP, ms, 0, 0, 0);
 }
 
+/* End the calling thread; does not return.  Its process ends with its last
+ * thread.  Release mutexes and free memory first: that is not done for you. */
 static inline void sys_exit(int code)
 {
     syscall_dispatch(SYS_EXIT, (uint32_t)code, 0, 0, 0);
 }
 
+/* PID of the calling thread's process; 0 before the scheduler starts. */
 static inline int sys_getpid(void)
 {
     return (int)syscall_dispatch(SYS_GETPID, 0, 0, 0, 0);
 }
 
+/* TID of the calling thread; 0 before the scheduler starts. */
 static inline int sys_gettid(void)
 {
     return (int)syscall_dispatch(SYS_GETTID, 0, 0, 0, 0);
 }
 
+/* Core (0 or 1) the caller runs on now.  It can differ at the next call,
+ * unless the thread is pinned to a core. */
 static inline int sys_getcore(void)
 {
     return (int)syscall_dispatch(SYS_GETCORE, 0, 0, 0, 0);

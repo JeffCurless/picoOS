@@ -57,6 +57,8 @@ typedef struct {
     uint8_t  phy;         /* WIFI_PHY_* bits                        */
 } wifi_scan_result_t;
 
+/* Start the radio and the wifi-poll thread and register the shell command.
+ * Called once by main(). */
 void         wifi_init(void);
 
 /*
@@ -83,9 +85,11 @@ void         wifi_init(void);
 void         wifi_lwip_begin(void);
 void         wifi_lwip_end(void);
 wifi_state_t wifi_get_state(void);
-/* Start a scan.  0, WIFI_ERR_BUSY if one is already running, or a CYW43
+
+/* Start a scan.  Returns at once; poll wifi_scan_is_done().  0, WIFI_ERR_BUSY if one is already running, or a CYW43
  * error code. */
 int          wifi_scan(void);
+/* 1 once the last wifi_scan() has finished, else 0. */
 int          wifi_scan_is_done(void);
 /* Copy up to `max` scan results into the caller's `buf`.  Returns the number
  * copied (0..max) or WIFI_ERR_ARG.  Safe to call while a scan is running. */
@@ -147,13 +151,19 @@ void         wifi_scan_stop(void);
 int          wifi_scan_wait(const wifi_scan_list_t **list);
 bool         wifi_scan_running(void);
 
-/* Join a network.  Blocks until it is up or has failed (up to ~30 s).  0,
- * WIFI_ERR_ARG (ssid not 1 to WIFI_SSID_MAX characters) or another negative
- * code. */
+/* Join a WPA2 network, or an open one if password is NULL or "", and get an
+ * address by DHCP.  Blocks until it is up or has failed: 3 tries of 10 s, so
+ * up to ~30 s.  0, WIFI_ERR_ARG (ssid not 1 to WIFI_SSID_MAX characters) or
+ * another negative code; -1 also means that every try failed.  If the link
+ * drops later, nothing reconnects it. */
 int          wifi_connect(const char *ssid, const char *password);
+/* Leave the network.  Always returns 0. */
 int          wifi_disconnect(void);
-const char  *wifi_get_ip_str(void);  /* returns dotted-decimal IP, or "0.0.0.0" */
-int          wifi_get_mac(uint8_t mac[6]);  /* STA MAC address; 0 on success */
+/* The board's address, or "0.0.0.0".  One static buffer, which the next call
+ * from any thread overwrites. */
+const char  *wifi_get_ip_str(void);
+/* Copy out the board's MAC address.  0 or WIFI_ERR_ARG. */
+int          wifi_get_mac(uint8_t mac[6]);
 
 /* --- The board's own network (access point) -------------------------------
  *
@@ -203,14 +213,15 @@ int  wifi_ap_clients(void);   /* computers joined now */
 #define WIFI_MCAST_MAX_SOCKETS  2
 #define WIFI_MCAST_MAX_PAYLOAD  128
 
-/* Error codes returned by wifi_scan*, wifi_copy_scan_results and wifi_mcast_*
- * (all negative). */
+/* Error codes of all the wifi_* and netcon_* functions (all negative).
+ * wifi_scan(), wifi_scan_start() and wifi_connect() can also return a code of
+ * the CYW43 driver, and the two sets overlap. */
 #define WIFI_ERR_ARG     (-1)   /* bad argument, bad handle, or link not up */
 #define WIFI_ERR_NOSOCK  (-2)   /* all WIFI_MCAST_MAX_SOCKETS in use        */
-#define WIFI_ERR_NOMEM   (-3)   /* lwIP out of memory                       */
+#define WIFI_ERR_NOMEM   (-3)   /* lwIP out of memory, or no thread slot    */
 #define WIFI_ERR_BIND    (-4)   /* port already bound                       */
 #define WIFI_ERR_JOIN    (-5)   /* IGMP join failed                         */
-#define WIFI_ERR_SEND    (-6)   /* lwIP rejected the datagram               */
+#define WIFI_ERR_SEND    (-6)   /* lwIP could not send the datagram         */
 #define WIFI_ERR_BUSY    (-7)   /* a scan is already running                */
 #define WIFI_ERR_STOPPED (-8)   /* continuous scanning is not running       */
 

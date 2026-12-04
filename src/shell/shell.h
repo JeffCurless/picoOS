@@ -31,7 +31,9 @@
 typedef struct {
     const char *name;
     const char *help;
-    int (*handler)(int argc, char **argv);
+    int (*handler)(int argc, char **argv);   /* result is ignored; 0 = success.
+                                              * argv[0] is the command.  argv
+                                              * is only valid until it returns */
 } shell_cmd_t;
 
 /* -------------------------------------------------------------------------
@@ -39,8 +41,9 @@ typedef struct {
  * ------------------------------------------------------------------------- */
 
 /*
- * shell_init — register all built-in commands.
- *              Must be called once before shell_run().
+ * shell_init — register all built-in commands, start the AUTORUN= app and the
+ *              button bindings of config.txt, and call picoos_project_init().
+ *              Must be called once, on the shell thread, before shell_run().
  */
 void shell_init(void);
 
@@ -68,13 +71,18 @@ void shell_run(void);
 /*
  * shell_register_cmd — add a command to the command table.
  *                      Returns 0 on success, -1 if the table is full.
+ *                      *cmd is copied, but its strings are not.  Takes no
+ *                      lock: call it during boot (a module's init function or
+ *                      picoos_project_init()), not from an app.
  */
 int shell_register_cmd(const shell_cmd_t *cmd);
 
 /*
  * shell_print — printf-style formatted output to the USB console.
  *               The format attribute lets the compiler check the arguments
- *               against fmt, exactly as it does for printf.
+ *               against fmt, exactly as it does for printf.  Any thread may
+ *               call it; the output of one call stays together.  It may
+ *               sleep while another thread prints.
  */
 void shell_print(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
@@ -86,7 +94,9 @@ void shell_println(const char *s);
 /*
  * shell_readline — read one line from the USB console into buf (max size-1
  *                  chars plus NUL).  Echoes characters and handles backspace.
- *                  Blocks until Enter is pressed.
+ *                  Blocks until Enter is pressed.  Only for the shell thread,
+ *                  which includes command handlers: two readers would each
+ *                  get some of the characters.
  *                  Returns the number of characters in the line (not counting
  *                  the NUL terminator).
  */

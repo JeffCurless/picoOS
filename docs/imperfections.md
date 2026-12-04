@@ -239,8 +239,8 @@ before publishing it by bumping the count. Exercises for students:
   through it. (Fixed in 0.4.9: `wifi_lwip_begin()` takes a picoOS mutex
   around the lwIP lock. See `docs/locking.md` for how it showed up.)
 
-**SRAM impact**: None. Callers need their own result buffer (704 B for WiFi,
-about 1 KB for BT), which should be `static`.
+**SRAM impact**: None. Callers need their own result buffer (832 B for WiFi,
+2400 B for BT), which should be `static`.
 
 **Difficulty**: Low
 

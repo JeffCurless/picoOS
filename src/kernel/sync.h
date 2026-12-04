@@ -25,10 +25,11 @@
  * Enable by building with -DPICOOS_LOCK_DEBUG=1  (see CMakeLists option).
  * Override the timeout with -DPICOOS_LOCK_TIMEOUT_MS=N  (default 5000 ms).
  *
- * When any blocking lock call waits longer than PICOOS_LOCK_TIMEOUT_MS, or
- * when a spinlock spin-loop exceeds the same limit, lock_deadlock_panic()
- * prints the lock type, waiting thread TID/file/line, and known holder info,
- * then halts the system.
+ * When any blocking lock call waits longer than PICOOS_LOCK_TIMEOUT_MS,
+ * lock_deadlock_panic() prints the lock type, waiting thread TID/file/line,
+ * and known holder info, then halts the system.  Waiting for a spinlock is
+ * only timed for one that has no hardware lock (hw == NULL); on a hardware
+ * spinlock a core spins for ever, with or without this option.
  * ------------------------------------------------------------------------- */
 #ifdef PICOOS_LOCK_DEBUG
 #  ifndef PICOOS_LOCK_TIMEOUT_MS
@@ -120,9 +121,17 @@ typedef struct {
 #endif
 } kmutex_t;
 
+/* As for all the types below: initialise once, before any thread uses it.
+ * Doing it again strands the threads waiting on it. */
 void kmutex_init(kmutex_t *m);
+/* Sleep until the mutex is free, then take it.  Locking one you already hold
+ * never returns. */
 void kmutex_lock(kmutex_t *m);
-bool kmutex_trylock(kmutex_t *m);   /* never blocks; false = already held */
+/* Take it if it is free.  Never blocks; false = already held. */
+bool kmutex_trylock(kmutex_t *m);
+/* Release it and wake the first waiter.  Only the thread that locked it may:
+ * this is not checked.  Does not return if the caller was killed while it held
+ * the mutex and this was its last one.  Thread context only, like the rest. */
 void kmutex_unlock(kmutex_t *m);
 
 /* -------------------------------------------------------------------------
@@ -138,8 +147,10 @@ typedef struct {
 } ksemaphore_t;
 
 void ksemaphore_init(ksemaphore_t *s, int32_t initial_count);
-void ksemaphore_wait(ksemaphore_t *s);    /* P() / down()  */
-void ksemaphore_signal(ksemaphore_t *s);  /* V() / up()    */
+/* P() / down(): sleep until count > 0, then take one. */
+void ksemaphore_wait(ksemaphore_t *s);
+/* V() / up(): add one and wake a waiter.  Never blocks; safe in an IRQ. */
+void ksemaphore_signal(ksemaphore_t *s);
 
 /* -------------------------------------------------------------------------
  * Event flags
@@ -154,7 +165,9 @@ typedef struct {
     tcb_t           *waiters;  /* head of blocked-thread list    */
 } event_flags_t;
 
-void event_flags_init(event_flags_t *e);
+void event_flags_init(event_flags_t *e);   /* all flags clear */
+/* Set the flags in mask and wake every thread whose condition is now met.
+ * Never blocks; safe in an IRQ, like event_flags_clear(). */
 void event_flags_set(event_flags_t *e, uint32_t mask);
 void event_flags_clear(event_flags_t *e, uint32_t mask);
 
@@ -162,7 +175,8 @@ void event_flags_clear(event_flags_t *e, uint32_t mask);
  * event_flags_wait — block until (flags & mask) satisfies the condition.
  *   wait_for_all = true  : ALL bits in mask must be set before waking.
  *   wait_for_all = false : ANY bit in mask is sufficient to wake.
- * Returns the flags value at the time the thread was woken.
+ * Returns all the flags as they were when the condition was met.  It does
+ * not clear any: without event_flags_clear() the next wait returns at once.
  */
 uint32_t event_flags_wait(event_flags_t *e, uint32_t mask, bool wait_for_all);
 
@@ -170,7 +184,8 @@ uint32_t event_flags_wait(event_flags_t *e, uint32_t mask, bool wait_for_all);
  * Message queue
  *
  * Fixed-depth, fixed-width ring buffer.  Senders block when full; receivers
- * block when empty.  msg_size must be <= MQ_MSG_SIZE.
+ * block when empty.  Messages are copied in and out, always msg_size bytes.
+ * An mqueue_t is about 1 KB: make it static, not a local variable.
  * ------------------------------------------------------------------------- */
 #define MQ_MAX_MSG  16u
 #define MQ_MSG_SIZE 64u
@@ -186,11 +201,12 @@ typedef struct {
     tcb_t           *recv_waiters;  /* threads blocked on recv (queue empty)*/
 } mqueue_t;
 
-void mqueue_init(mqueue_t *q, uint32_t msg_size);
-void mqueue_send(mqueue_t *q, const void *msg);
-void mqueue_recv(mqueue_t *q, void *msg_out);
-bool mqueue_try_send(mqueue_t *q, const void *msg);   /* non-blocking; false = queue full */
-bool mqueue_try_recv(mqueue_t *q, void *msg_out);     /* non-blocking; false = queue empty */
+void mqueue_init(mqueue_t *q, uint32_t msg_size);   /* over MQ_MSG_SIZE is cut to it */
+void mqueue_send(mqueue_t *q, const void *msg);     /* sleeps while the queue is full  */
+void mqueue_recv(mqueue_t *q, void *msg_out);       /* sleeps while the queue is empty */
+/* The same without blocking, so safe in an IRQ.  false = queue full / empty. */
+bool mqueue_try_send(mqueue_t *q, const void *msg);
+bool mqueue_try_recv(mqueue_t *q, void *msg_out);
 
 /* =========================================================================
  * Deadlock detection — debug variants and macro wrappers
@@ -221,10 +237,11 @@ void mqueue_recv_dbg(mqueue_t *q, void *msg_out, const char *file, int line);
 #endif /* PICOOS_LOCK_DEBUG */
 
 /* -------------------------------------------------------------------------
- * sync_kill — one attempt at killing thread tid, whose TCB is t (task_kill_thread() repeats
- * it on KILL_RETRY and frees t on KILL_FREE).  A thread blocked on a
- * primitive is unlinked from its waiter list here, under that list's lock,
- * so it is freed at once even if the primitive is never signalled again.
+ * sync_kill — one attempt at killing thread tid, whose TCB is t.
+ * task_kill_thread() repeats it on KILL_RETRY and frees t on KILL_FREE.  A
+ * thread blocked on a primitive is unlinked from its waiter list here, under
+ * that list's lock, so it is freed at once even if the primitive is never
+ * signalled again.
  * ------------------------------------------------------------------------- */
 kill_result_t sync_kill(tcb_t *t, uint32_t tid);
 
