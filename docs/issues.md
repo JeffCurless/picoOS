@@ -12,7 +12,7 @@ entries are both, and say so.
 ## How this list works
 
 - **Numbers are permanent.** An issue keeps its number for life, and a number
-  is never reused. New issues take the next free number (**#56**).
+  is never reused. New issues take the next free number (**#57**).
 - **Severity:** *medium* means a user can hit it and it loses work or
   resources; *low* means narrow, cosmetic, or only reachable in unusual
   setups.
@@ -38,10 +38,7 @@ entries are both, and say so.
 | 25 | Low | kernel | Idea: slab allocator for thread stacks |
 | 28 | Low | kernel | `sched_next_thread` returns a stale thread when nothing is ready |
 | 29 | Low | kernel | The first thread on each core is never reaped if it returns |
-| 30 | Low | syscalls | `SYS_EXIT` / `thread_exit` disagree; `SYS_EXIT` walks threads unlocked; `SYS_PS` uses bare `\n` |
 | 33 | Low | sync | Mutex/semaphore barging; no priority inheritance (teaching point) |
-| 34 | Low | shell | `run <app> <arg>` leaks the argument; misleading "pool full" |
-| 56 | Low | kernel | The TID reported for a new thread can be wrong if the thread ends at once |
 | 35 | Low | docs | Stale comments and docs (thread count, "boundary-tag" heap) |
 | 36 | Low | size | Float printf and lwIP asserts still built in |
 | 38 | Low | cleanup | Duplicated code in the shell and `sync.c` |
@@ -193,7 +190,7 @@ small.
 in `src/shell/shell.c`.
 
 - `BUTTONx=` naming an app that is not in `app_table[]` is accepted at boot;
-  pressing the button then silently does nothing.
+  pressing the button then only prints an error on the console.
 - No key or value is trimmed, so `AUTORUN= pi` or a trailing space does not
   match.
 - Only the first 255 bytes of the file are read.
@@ -227,16 +224,6 @@ returns, the core loops in WFI and the thread is never reaped. Today the first
 thread is the highest-priority eligible one (the shell on core 0), and none of
 the threads that can start first ever returns.
 
-### #30 — `SYS_EXIT` and `thread_exit` disagree
-
-**Where:** `SYS_EXIT` / `SYS_PS` in `src/kernel/syscall.c`, `thread_exit()` in
-`src/kernel/task.c`.
-
-- `SYS_EXIT` records `exit_code` and clears `alive` when the last thread
-  exits; returning from the entry function (`thread_exit`) does neither.
-- `SYS_EXIT` walks `proc->threads[]` without `task_lock`.
-- `SYS_PS` prints with bare `\n`, unlike the shell's `ps`.
-
 ### #33 — Mutex and semaphore barging (teaching point)
 
 **Where:** `kmutex_lock()` / `ksemaphore_wait()` in `src/kernel/sync.c`.
@@ -246,33 +233,6 @@ the mutex or count first; the woken thread then queues again at the tail. FIFO
 order is not guaranteed and starvation is possible. There is no priority
 inheritance either. Both are worth keeping as teaching points, but should be
 listed in imperfections.md.
-
-### #34 — `run <app> <arg>` leaks the argument
-
-**Where:** `cmd_run()` in `src/shell/shell.c`; the apps in `src/apps/`.
-
-`run` copies its argument to the heap and the app owns it. `pi`, `scantest`
-and `hwtest` free it; `producer`, `consumer` and `sensor` ignore it and leak
-it, and so does any app that is killed. Separately, when the `run` PID range
-is full, `cmd_run` reports "cannot create process (pool full)".
-
-**Fix idea:** free the argument in the launcher once the app has copied it, or
-in the thread-exit path; report a full PID range as such.
-
-### #56 — Wrong TID for a thread that ends at once
-
-**Where:** `SYS_THREAD_CREATE` in `src/kernel/syscall.c`; `cmd_run()`, AUTORUN and
-the button monitor in `src/shell/shell.c`.
-
-`task_create_thread()` returns a pointer, and the callers then read `t->tid`. The
-new thread may already have run and ended on the other core. Its TCB is then free,
-and another new thread can have taken it, so the TID read is that thread's. In the
-shell this only prints a wrong number. A caller of `SYS_THREAD_CREATE` could pass
-it to `SYS_KILL` and kill the wrong thread. Nothing in picoOS does. Found by
-reading the code (2026-12-04), not seen happening.
-
-**Fix idea:** let `task_create_thread_on()` hand back the TID it assigned while it
-still holds the locks.
 
 ### #35 — Stale comments and docs
 
@@ -298,9 +258,8 @@ The build uses `-Os` since 0.5.0. Two measured savings remain:
 
 ### #38 — Duplicated code
 
-- `src/shell/shell.c`: `shell_run()` repeats `shell_readline()`; app launch is
-  written three times (`run`, `AUTORUN=`, `BUTTONx=`); `config.txt` is read
-  and parsed twice; `fs write` and `fs append` each join their arguments.
+- `src/shell/shell.c`: `shell_run()` repeats `shell_readline()`; `config.txt`
+  is read and parsed twice; `fs write` and `fs append` each join their arguments.
 - `src/kernel/sync.c`: each of the five `*_dbg` variants copies its blocking
   loop (debug builds only).
 - The event-waiter pool could live in `tcb_t`, which removes
@@ -351,6 +310,9 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
+| 56 | The TID reported for a new thread could be wrong if the thread ended at once | 0.6.6 | |
+| 34 | `run <app> <arg>` leaked the argument in the demo apps; a full PID range was reported as "pool full" | 0.6.6 | |
+| 30 | `sys_exit()` and returning from a thread did different things, the first without a lock | 0.6.6 | |
 | 55 | A kill could free a thread that was still being created, which then ran in freed memory | 0.6.5 | 2bf3695 |
 | 32 | `/dev/gpio` never initialised the pin, and could drive pins of the display, the LED and the radio | 0.6.5 | 2bf3695 |
 | 27 | A kill could hit an unrelated thread or process that had reused the slot | 0.6.5 | 2bf3695 |

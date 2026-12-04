@@ -195,8 +195,10 @@ typedef struct pcb {
      * process's files once it is gone (vfs_reap_orphans).  All processes
      * share the kernel heap, so there is no per-process heap either. */
 
-    int       exit_code;                /* Exit code (valid when !alive)     */
-    bool      alive;                    /* False once the process has exited */
+    int       exit_code;                /* Code of the last thread to exit.
+                                         * The PCB goes with the last one,
+                                         * so nobody can read the final code */
+    bool      alive;                    /* False once the process is killed  */
     uint32_t  serial;                   /* Unique per process ever created
                                          * (never 0).  A PID is reused; a
                                          * serial is not — see
@@ -265,6 +267,10 @@ tcb_t   *task_create_thread(pcb_t      *proc,
  * Use it instead of setting affinity through the pointer that
  * task_create_thread() returns.  By then the thread may have started on the
  * other core, or have exited and left its TCB to another thread.
+ *
+ * tid_out, if not NULL, receives the new thread's TID before the thread can
+ * run.  Use it instead of reading the TID through the pointer, for the same
+ * reason (#56).  It is not written on failure.
  */
 tcb_t   *task_create_thread_on(pcb_t      *proc,
                                 const char *name,
@@ -272,7 +278,16 @@ tcb_t   *task_create_thread_on(pcb_t      *proc,
                                 void       *arg,
                                 uint8_t     priority,
                                 uint32_t    stack_size,
-                                int8_t      affinity);
+                                int8_t      affinity,
+                                uint32_t   *tid_out);
+
+/*
+ * task_exit — end the calling thread; never returns.  Returning from the
+ *             entry function is the same as task_exit(0), and sys_exit(code)
+ *             the same as task_exit(code).  The scheduler frees the thread at
+ *             its next switch, and the process with its last thread.
+ */
+void     task_exit(int code) __attribute__((noreturn));
 
 /*
  * task_create_process — create a process, with no threads yet.  Take pid from

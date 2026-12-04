@@ -138,7 +138,8 @@ Include: `src/kernel/syscall.h`
 A process ends when its last thread does, so `sys_exit()` leaves the other threads of an
 app running. Before a thread ends, release its mutexes and free its memory: neither is
 done for it. (A *kill* does wait for mutexes, see 3.6.) Open files are closed once the
-whole process is gone.
+whole process is gone. The exit code goes into the PCB, which is freed with the last
+thread, and there is no call to wait for a process: nobody can read its final code.
 
 ### 3.2 Spawning Processes and Threads
 
@@ -213,15 +214,17 @@ scheduler will pick it up. If `entry` returns, the thread ends.
 
 ```c
 tcb_t *task_create_thread_on(pcb_t *proc, const char *name, void (*entry)(void *), void *arg,
-                              uint8_t priority, uint32_t stack_size, int8_t affinity);
+                              uint8_t priority, uint32_t stack_size, int8_t affinity,
+                              uint32_t *tid_out);
 ```
 
 The same, but the thread only ever runs on the core(s) in `affinity`
-(`THREAD_AFFINITY_C0`, `_C1` or `_ANY`), from its first instruction.
+(`THREAD_AFFINITY_C0`, `_C1` or `_ANY`), from its first instruction. If `tid_out` is not
+`NULL`, it receives the new thread's TID.
 
 The new thread may run, and even exit, before either call returns. Its TCB can then
 belong to another thread. Use the pointer only to check for `NULL`, unless you know
-that the thread is still there.
+that the thread is still there. Take the TID from `tid_out`, not from the pointer.
 
 To spawn via the syscall interface (e.g., from inside a running thread):
 
@@ -234,9 +237,6 @@ syscall_dispatch(SYS_SPAWN, (uint32_t)name, (uint32_t)entry, (uint32_t)arg, 0);
 // Returns its TID, or -1.
 syscall_dispatch(SYS_THREAD_CREATE, pid, (uint32_t)entry, (uint32_t)arg, 0);
 ```
-
-If the thread made by `SYS_THREAD_CREATE` ends at once, the TID returned can be wrong
-(issue #56 in [issues.md](issues.md)).
 
 ### 3.3 Finding Threads and Processes
 
@@ -384,7 +384,7 @@ Fields worth reading (never write them, except your own `affinity`):
 | `pcb_t` | Meaning |
 |---------|---------|
 | `pid`, `name`, `serial` | The process, its name, and a number no other process ever gets |
-| `thread_count`, `alive` | Threads left; `false` once it was killed or its last thread called `sys_exit()` |
+| `thread_count`, `alive` | Threads left; `false` once it was killed |
 
 ### 3.8 Boot Threads
 
@@ -1628,6 +1628,7 @@ has the details.
 |----------|---------|
 | `task_free_thread(t)` | Free a thread that nothing can use any more. Only the scheduler and the kill code can know that: to end a thread, use `task_kill_thread()` |
 | `task_thread_state(t, tid, &state)` | The state of a thread, if the slot still holds it |
+| `task_exit(code)` | What `sys_exit` calls, and where a returning entry function ends up |
 | `sync_kill(t, tid)` | One try at a kill, taking the thread off its waiter list |
 | `sync_spinlock_report(&used, &total)` | Claimable hardware spinlocks in use, for `info` |
 | `kmutex_lock_dbg`, `ksemaphore_wait_dbg`, `event_flags_wait_dbg`, `mqueue_send_dbg`, `mqueue_recv_dbg` | `PICOOS_LOCK_DEBUG` builds: macros call these in place of the normal functions, adding the file and line |

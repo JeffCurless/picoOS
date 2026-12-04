@@ -268,7 +268,9 @@ Available apps:
 ### Passing an argument
 
 `run <app> <word>` copies `<word>` to the kernel heap and passes it as `arg`.
-The app owns that copy and must free it.  `arg` is `NULL` when no word is given
+The app owns that copy and must free it, even if it does not use it: nobody else
+will.  Do it first, because an app that is killed before then leaks the copy.
+`kfree(NULL)` is allowed.  `arg` is `NULL` when no word is given
 (and always for AUTORUN and button launches):
 
 ```c
@@ -639,8 +641,8 @@ upload a new copy with `tools/console.py --upload config.txt config.txt`), or
   `fs append` does not add trailing spaces; watch for them in uploaded files.
 - **First 255 bytes.**  Keep `AUTORUN=` (and `BUTTONx=`) lines near the top
   of `config.txt`.  A line past byte 255 is silently ignored.
-- **Errors** are printed with `printf` at boot: `app '<name>' not found`,
-  `process pool full`, `thread pool full`.  Connect the console before the
+- **Errors** are printed at boot as `[shell] autorun: app '<name>'` and the
+  reason: `not found`, or `not started:` with what ran out.  Connect the console before the
   shell starts (the boot waits up to 3 s for USB) to see them.
 - **WiFi apps** can rely on `wifi_init()` having run, because the shell thread
   only starts after `main.c` has initialised WiFi and Bluetooth.  The radio may

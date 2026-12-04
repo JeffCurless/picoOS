@@ -1631,7 +1631,7 @@ void ticker(void *arg) {
     pcb_t *proc = task_find_process((uint32_t)sys_getpid());
     tcb_t *w = proc ? task_create_thread_on(proc, "ticker-w", ticker_worker,
                                             NULL, 4u, DEFAULT_STACK_SIZE,
-                                            THREAD_AFFINITY_C1)  /* core 1 */
+                                            THREAD_AFFINITY_C1, NULL)  /* core 1 */
                     : NULL;
     if (w == NULL) {
         shell_print("[ticker] could not create worker\r\n");
@@ -1694,7 +1694,7 @@ run: started 'ticker' as PID 100 TID 4
 <a id="s-14-6"></a>
 ### 14.6 Think about it
 
-1. Both threads simply return when done. Which one frees the process, and when? Look at `thread_exit()` and `task_free_thread()`.
+1. Both threads simply return when done. Which one frees the process, and when? Look at `task_exit()` and `task_free_thread()`.
 2. Why is it safe for the worker to use `q` before `ticker()` calls `mqueue_recv()`, but not before `mqueue_init()`?
 
 `docs/application.md` has the full reference, and `docs/picoOS_API.md` lists every function an app may call.

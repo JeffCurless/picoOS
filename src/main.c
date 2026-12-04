@@ -235,10 +235,10 @@ int main(void)
      * an eligible READY thread regardless of what other threads are doing.
      * ------------------------------------------------------------------ */
     task_create_thread_on(kernel_proc, "idle", idle_thread, NULL,
-                          7u, IDLE_STACK_SIZE, THREAD_AFFINITY_C0);
+                          7u, IDLE_STACK_SIZE, THREAD_AFFINITY_C0, NULL);
 
     task_create_thread_on(kernel_proc, "idle1", idle1_thread, NULL,
-                          7u, IDLE_STACK_SIZE, THREAD_AFFINITY_C1);
+                          7u, IDLE_STACK_SIZE, THREAD_AFFINITY_C1, NULL);
 
     /* ------------------------------------------------------------------
      * 7. Shell thread — priority 2, service stack

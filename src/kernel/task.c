@@ -209,7 +209,8 @@ tcb_t *task_create_thread_on(pcb_t      *proc,
                               void       *arg,
                               uint8_t     priority,
                               uint32_t    stack_size,
-                              int8_t      affinity)
+                              int8_t      affinity,
+                              uint32_t   *tid_out)
 {
     /* The initial frame alone is 64 bytes; anything this small cannot run
      * a C function.  Round up to 8 so the stack top keeps the 8-byte
@@ -341,6 +342,11 @@ tcb_t *task_create_thread_on(pcb_t      *proc,
      * suspension so future restores use the correct frame size. */
     t->exc_return = 0xFFFFFFFDu;
 
+    /* Not after the locks: t may be gone by then, or another thread's (#56). */
+    if (tid_out != NULL) {
+        *tid_out = t->tid;
+    }
+
     sched_add_thread(t);
 
     spinlock_irq_release(&task_lock, save);
@@ -357,25 +363,44 @@ tcb_t *task_create_thread(pcb_t      *proc,
                            uint32_t    stack_size)
 {
     return task_create_thread_on(proc, name, entry, arg, priority, stack_size,
-                                 THREAD_AFFINITY_ANY);
+                                 THREAD_AFFINITY_ANY, NULL);
 }
 
 /* -------------------------------------------------------------------------
- * thread_exit — called when a thread's entry function returns
+ * task_exit — end the calling thread
  * ------------------------------------------------------------------------- */
-static void thread_exit(void)
+void task_exit(int code)
 {
+    tcb_t *self = CURRENT_TCB;
+
+    /* Before the thread is a zombie: from then on it can be switched out, and
+     * so freed, at any instruction. */
+    if (self != NULL) {
+        uint32_t save = spinlock_irq_acquire(&task_lock);
+        pcb_t   *proc = find_process_locked(self->pid);
+        if (proc != NULL) {
+            proc->exit_code = code;
+        }
+        spinlock_irq_release(&task_lock, save);
+    }
+
     /* Mark the current thread as a zombie.  sched_next_thread() detects the
      * ZOMBIE state on the next PendSV, calls task_free_thread() to reclaim
      * the stack and TCB slot, and auto-frees the PCB if no threads remain. */
-    if (CURRENT_TCB != NULL) {
-        CURRENT_TCB->state = THREAD_ZOMBIE;
+    if (self != NULL) {
+        self->state = THREAD_ZOMBIE;
     }
     /* Yield once; the scheduler reaps this thread on the first PendSV.
      * The loop is a safety net — in normal operation we never return here. */
     for (;;) {
         sched_yield();
     }
+}
+
+/* Where a thread's entry function returns to: the initial LR. */
+static void thread_exit(void)
+{
+    task_exit(0);
 }
 
 /* -------------------------------------------------------------------------

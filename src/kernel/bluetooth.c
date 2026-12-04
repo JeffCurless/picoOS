@@ -718,18 +718,17 @@ int bt_scan_start(bt_scan_cb_t cb, void *ctx)
     wifi_lwip_end();
 
     if (cb != NULL) {
-        pcb_t *proc = task_find_process(me);
-        tcb_t *t = proc ? task_create_thread(proc, "bt-listen",
-                                             bt_listen_thread, NULL,
-                                             CURRENT_TCB->priority,
-                                             DEFAULT_STACK_SIZE)
-                        : NULL;
-        if (t == NULL) {
+        pcb_t   *proc = task_find_process(me);
+        uint32_t tid  = 0u;
+        if (proc == NULL ||
+            task_create_thread_on(proc, "bt-listen", bt_listen_thread, NULL,
+                                  CURRENT_TCB->priority, DEFAULT_STACK_SIZE,
+                                  THREAD_AFFINITY_ANY, &tid) == NULL) {
             cont_stop_locked();
             kmutex_unlock(&g_cont_lock);
             return BT_ERR_NOMEM;
         }
-        g_listen_tid = t->tid;
+        g_listen_tid = tid;
     }
     kmutex_unlock(&g_cont_lock);
     return 0;

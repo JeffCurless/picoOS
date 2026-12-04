@@ -271,7 +271,7 @@ static bool start_readers(pcb_t *proc, st_phase_t phase)
     for (int i = 0; i < 2; i++) {
         if (task_create_thread_on(proc, "scantest-rd", st_reader, &s_rd[i],
                                   ST_READER_PRIO, DEFAULT_STACK_SIZE,
-                                  s_rd[i].affinity) == NULL) {
+                                  s_rd[i].affinity, NULL) == NULL) {
             shell_print("[scantest] ERROR: could not create reader %d\r\n", i);
             s_stop = true;
             for (int j = 0; j < i; j++) ksemaphore_wait(&s_done);
