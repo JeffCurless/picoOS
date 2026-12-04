@@ -48,7 +48,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 # tools/ is not a package, so it must be on the path before this import.
 # console.py also checks that pyserial is installed, so serial comes after it.
 # pylint: disable=wrong-import-position
-from console import DEFAULT_BAUD, find_pico_port  # noqa: E402
+from console import DEFAULT_BAUD, find_pico_port, send, utf8_decoder  # noqa: E402
 
 import serial  # noqa: E402
 # pylint: enable=wrong-import-position
@@ -230,6 +230,7 @@ class Pico:  # pylint: disable=too-many-instance-attributes
             self.log = None
 
     def _read_loop(self, ser: serial.Serial) -> None:
+        decoder = utf8_decoder()
         while not self._stop.is_set():
             try:
                 data = ser.read(ser.in_waiting or 1)
@@ -240,7 +241,7 @@ class Pico:  # pylint: disable=too-many-instance-attributes
                 return
             if not data:
                 continue
-            text = data.decode("utf-8", errors="replace")
+            text = decoder.decode(data)
             if self.log:
                 self.log.write(text)
                 self.log.flush()
@@ -306,8 +307,7 @@ class Pico:  # pylint: disable=too-many-instance-attributes
         if self.ser is None or self._lost:
             raise PicoError("not connected")
         try:
-            self.ser.write(text.encode("utf-8"))
-            self.ser.flush()
+            send(self.ser, text.encode("utf-8"))
         except serial.SerialException as e:
             raise PicoError(f"write failed: {e}") from e
 

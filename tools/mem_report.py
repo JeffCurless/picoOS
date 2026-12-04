@@ -65,7 +65,7 @@ class MemoryMap:
     data: int                   # .data in SRAM
     bss: int
     symbols: dict[str, int]     # SUBSYSTEMS label -> size
-    flash_total: int
+    flash_total: int            # room for the firmware
     flash_used: int
     flash_sections: dict[str, int]      # section name -> size
 
@@ -119,6 +119,17 @@ def parse_flash_used(lines: list[str]) -> int:
         r'^\s+(0x1[0-9a-fA-F]+)\s+(?:PROVIDE\s*\(\s*)?__flash_binary_end')
     for line in lines:
         m = end_re.match(line)
+        if m:
+            return int(m.group(1), 16) - FLASH_ORIGIN
+    return 0
+
+
+def parse_fs_start(lines: list[str]) -> int:
+    """Size of the flash before the filesystem, which is the room there is for
+    the firmware: "0x10100000  __picoos_fs_start = 0x10100000".  0 for a map
+    from before 0.6.4, which does not say."""
+    for line in lines:
+        m = re.match(r'^\s+(0x1[0-9a-fA-F]+)\s+__picoos_fs_start\b', line)
         if m:
             return int(m.group(1), 16) - FLASH_ORIGIN
     return 0
@@ -196,7 +207,7 @@ def parse_map(path: Path) -> MemoryMap:
         raise MapError(f"{path} is not the linker map of a picoOS build")
     data, bss = parse_sram_sections(lines)
     return MemoryMap(sram_total, data, bss, parse_symbols(lines),
-                     flash_total, flash_used, parse_flash_sections(lines))
+                     parse_fs_start(lines) or flash_total, flash_used, parse_flash_sections(lines))
 
 
 def newest_map() -> Path | None:
@@ -245,7 +256,7 @@ def report(path: Path, mm: MemoryMap) -> None:
     rows = [(label, mm.flash_sections.get(name, 0)) for name, label in FLASH_SECTIONS]
     rest = mm.flash_used - sum(size for _, size in rows)
     rows.append(("SDK / other (firmware, WiFi, ...)", rest))
-    print_table("Flash total", mm.flash_total, mm.flash_used, rows)
+    print_table("Flash for firmware", mm.flash_total, mm.flash_used, rows)
 
     labels = dict.fromkeys(label for _, label in SUBSYSTEMS)    # once each, in order
     rows = [(label, mm.symbols.get(label, 0)) for label in labels]

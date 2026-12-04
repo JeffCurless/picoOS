@@ -107,7 +107,7 @@ def write_c(path: str, data: bytes, src_name: str, w: int, h: int) -> None:
     lines.append("};")
     lines.append("")
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="ascii") as f:
+    with open(tmp, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
     os.replace(tmp, path)   # never leave a half-written file for make
 
@@ -135,6 +135,9 @@ def main() -> None:
                     help="also write the RGB332 result as a PNG to check it")
     args = ap.parse_args()
 
+    # For messages and the C comment; a name need not be valid UTF-8.
+    name = os.path.basename(args.input).encode("utf-8", "backslashreplace").decode("utf-8")
+
     if args.width <= 0 or args.height <= 0:
         ap.error("--width and --height must be positive")
 
@@ -142,7 +145,7 @@ def main() -> None:
         src = Image.open(args.input)
         src.load()
     except OSError as e:
-        sys.exit(f"mkimage.py: cannot read '{args.input}': {e}")
+        sys.exit(f"mkimage.py: cannot read '{name}': {e}")
 
     # Flatten transparency onto the background colour.
     rgba = src.convert("RGBA")
@@ -156,15 +159,14 @@ def main() -> None:
     if len(data) != args.width * args.height:
         sys.exit("mkimage.py: internal error: wrong pixel count")
 
-    write_c(args.output, data, os.path.basename(args.input),
-            args.width, args.height)
+    write_c(args.output, data, name, args.width, args.height)
 
     if args.preview:
         prev = Image.new("RGB", (args.width, args.height))
         prev.putdata([rgb332_to_rgb888(b) for b in data])
         prev.save(args.preview)
 
-    print(f"mkimage.py: {os.path.basename(args.input)} -> "
+    print(f"mkimage.py: {name} -> "
           f"{os.path.basename(args.output)} ({args.width}x{args.height}, "
           f"{len(data)} bytes, {args.mode})")
 

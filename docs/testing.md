@@ -32,7 +32,7 @@ rm -rf builds/tests
 ```
 
 `./build tests` also runs `tests/tools/test_tools.py`, which tests the parts of
-`console.py` and `mem_report.py` that need no board. It is left out if pyserial
+`console.py`, `mem_report.py` and `mkimage.py` that need no board. It is left out if pyserial
 is not installed.
 
 ---
@@ -475,9 +475,10 @@ that is no longer needed (`useless-suppression`).
 | `missing-function-docstring` | every `test_*` function | The name says what is checked. Tests that need more explanation have a docstring anyway. Private names (`_name`) are exempt by pylint's own default |
 | `wrong-import-position` | `hwtest/pico.py`, `tests/tools/test_tools.py` | They use modules from `tools/`, which is not a package, so they must add it to `sys.path` before the import. In `pico.py`, `serial` is imported after `console`, which prints how to install pyserial if it is missing |
 | `too-many-instance-attributes` | `Pico` in `hwtest/pico.py` | One object stands for one board: its settings, its port, and the state it shares with the reader thread. Splitting it would only move the attributes |
-| `consider-using-with` | `Tee` in `tools/console.py`, the log in `hwtest/pico.py`, `setUp()` in `tests/tools/test_tools.py` | The file or directory must stay open after the function returns. `close()`, `shutdown()` and `addCleanup()` close them |
+| `consider-using-with` | `Tee` in `tools/console.py`, the log in `hwtest/pico.py`, both `setUp()` in `tests/tools/test_tools.py` | The file or directory must stay open after the function returns. `close()`, `shutdown()` and `addCleanup()` close them |
 | `broad-exception-caught` | `run_test()` in `hwtest/run.py` | A mistake in one test must be reported as ERROR and not stop the other tests, whatever it raises |
-| `protected-access` | `tests/tools/test_tools.py` | It tests `_wait_for_connection()`, which has no public function around it that runs without a board |
+| `protected-access` | `tests/tools/test_tools.py` | It tests `_wait_for_connection()` and `_forward_keys()`, which have no public function around them that runs without a board |
+| `super-init-not-called` | `FakePort` in `tests/tools/test_tools.py` | It stands in for `TcpSerial`, whose constructor would open a network connection |
 
 To add an exception, put the comment on the line that needs it, say why there,
 and add a row here.

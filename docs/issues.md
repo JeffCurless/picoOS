@@ -33,7 +33,6 @@ entries are both, and say so.
 | 51 | Low | RAM | `mem_report.py` overstates free SRAM by 8 KB; smaller RAM savings left |
 | 52 | Low | wifi | DHCP server gives away an address in use, and offers a declined one again |
 | 53 | Low | wifi | WiFi console: unfinished input passes to the next computer; a reset board is not noticed |
-| 54 | Low | tools | Smaller faults in `console.py`, `mem_report.py`, `mkimage.py` and `hwtest/pico.py` |
 | 16 | Low | devices | `/dev/gpio` ioctls do not check the pin or the argument |
 | 19 | Low | apps | Two `pi` runs at once share the same static state |
 | 20 | Low | sync | L5 no owner check in `kmutex_unlock`, L6 queue copy with IRQs off, L8 unused functions |
@@ -183,22 +182,6 @@ Reproduced on the PC:
   until something is typed, because it does not use TCP keepalive.
 - No test sends data over the WiFi console. `test_access_point` only starts and
   stops it.
-
-### #54 — Smaller faults in the Python tools
-
-- `console.py`: `ser.flush()` raises `termios.error`, which is not caught, if the
-  board goes away while a key is being sent. The console ends instead of
-  reconnecting. `hwtest/pico.py` `_write()` has the same gap, which can end a
-  whole test run.
-- `console.py --log` records both the typed characters and their echo, so
-  commands appear doubled. With `--upload` it records nothing.
-- `console.py --host` says nothing while it cannot connect, whatever the reason.
-- `console.py`: a character of several bytes that is split between two reads
-  shows as replacement characters.
-- `mem_report.py`: flash is given as a share of the whole chip, but firmware must
-  end before the filesystem at 1 MB, and nothing in the build checks that.
-- `mkimage.py`: an image file name with a non-ASCII character fails with
-  `UnicodeEncodeError`.
 
 ### #16 / #32 — `/dev/gpio` checks nothing and initialises nothing
 
@@ -395,10 +378,11 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
-| 50 | `console.py --upload` could run the file as shell commands or store it altered, and reported success | 0.6.3 | |
-| 49 | A one-shot scan while connected left the WiFi state "down" | 0.6.3 | |
-| 48 | The WiFi console could not start again for 2 minutes after it turned a computer away | 0.6.3 | |
-| 47 | `wifi connect` with a name over 32 characters overwrote driver memory | 0.6.3 | |
+| 54 | Smaller faults in the Python tools; nothing stopped a firmware too big for its 1 MB of flash | 0.6.4 | |
+| 50 | `console.py --upload` could run the file as shell commands or store it altered, and reported success | 0.6.3 | d3e133c |
+| 49 | A one-shot scan while connected left the WiFi state "down" | 0.6.3 | d3e133c |
+| 48 | The WiFi console could not start again for 2 minutes after it turned a computer away | 0.6.3 | d3e133c |
+| 47 | `wifi connect` with a name over 32 characters overwrote driver memory | 0.6.3 | d3e133c |
 | 44 | Console output was lost, and USB output could stall, when a thread was preempted while printing | 0.6.2 | f8e0c51 |
 | 43 | A thread that woke during a flash erase could preempt the writer before the SDK released core 1, which stayed halted meanwhile | 0.6.1 | 27bba4e |
 | 42 | `CURRENT_TCB` gave the other core's thread if the caller was moved while reading it. `wifi_lwip_begin()` could then pin the wrong thread and hold the WiFi lock for ever | 0.6.0 | 71efe8a |

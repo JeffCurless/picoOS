@@ -10,6 +10,7 @@ Usage
   python3 console.py --port /dev/ttyACM0   # use a specific port
   python3 console.py --baud 115200         # override baud rate (default 115200)
   python3 console.py --log output.log      # tee all console output to a file
+                                           # (with --upload: the board's answers)
   python3 console.py --upload FILE DEST    # upload a text file to the Pico filesystem
                                            # (exit status 0 = stored, 1 = not)
   python3 console.py --help
@@ -27,6 +28,7 @@ Dependencies
 from __future__ import annotations
 
 import argparse
+import codecs
 import sys
 import os
 import re
@@ -100,7 +102,8 @@ def _port_busy(e: Exception) -> bool:
     """True if a serial open failed because another process holds the port
     (flock from exclusive=True, or TIOCEXCL)."""
     msg = str(e)
-    return "exclusively lock" in msg or "Errno 11" in msg or "Errno 16" in msg
+    # \b: 111 (connection refused) and 113 (no route) are not 11.
+    return "exclusively lock" in msg or re.search(r"Errno (11|16)\b", msg) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -182,6 +185,21 @@ def open_port(port: str, baud: int) -> Connection:
     return serial.Serial(port, baud, timeout=0.1, exclusive=True)
 
 
+def send(ser: Connection, data: bytes) -> None:
+    """Write data and wait until it is sent.  Raises SerialException if the
+    port is gone; pyserial's own flush() raises termios.error for that."""
+    try:
+        ser.write(data)
+        ser.flush()
+    except termios.error as e:
+        raise serial.SerialException(f"write failed: {e}") from e
+
+
+def utf8_decoder() -> codecs.IncrementalDecoder:
+    """A decoder that keeps the start of a character until the rest arrives."""
+    return codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+
 # ---------------------------------------------------------------------------
 # Log file helper
 # ---------------------------------------------------------------------------
@@ -219,12 +237,12 @@ def reader_thread(ser: Connection, tee: Tee | None, stop_event: threading.Event,
     because some CDC implementations (e.g. RP2350) may not pre-populate
     in_waiting before the first read call.
     """
+    decoder = utf8_decoder()
     try:
         while not stop_event.is_set():
             data = ser.read(ser.in_waiting or 1)
             if data:
-                text = data.decode("utf-8", errors="replace")
-                sys.stdout.write(text)
+                sys.stdout.write(decoder.decode(data))
                 sys.stdout.flush()
                 if tee:
                     tee.write(data)
@@ -238,6 +256,9 @@ def reader_thread(ser: Connection, tee: Tee | None, stop_event: threading.Event,
 # ---------------------------------------------------------------------------
 # Interactive mode
 # ---------------------------------------------------------------------------
+
+REPORT_AFTER = 2.0      # seconds without a connection before we say why
+
 
 def _read_key(fd: int) -> bytes:
     """One byte from the raw terminal, or b"" for "stop": Ctrl-C, or the
@@ -259,7 +280,8 @@ def _wait_for_connection(port: str | None, baud: int, stdin_fd: int,
     Uses select() directly on the raw stdin fd so Ctrl-C is detected even
     in raw terminal mode, where SIGINT is suppressed.
     """
-    busy_reported = False
+    started  = time.monotonic()
+    reported = set()            # the reasons already shown
     while True:
         p = port or find_pico_port()
         if p:
@@ -271,11 +293,14 @@ def _wait_for_connection(port: str | None, baud: int, stdin_fd: int,
                 time.sleep(0.05)
                 return ser
             except serial.SerialException as e:
-                if _port_busy(e) and not busy_reported:
-                    sys.stdout.write(f"\r\n[console] {p} is in use by another "
-                                     "process (another console?) — waiting...\r\n")
+                busy = _port_busy(e)
+                why = (f"{p} is in use by another process (another console?)" if busy
+                       else f"Cannot connect to {p}: {e}")
+                # Other errors are normal for a moment while a board restarts.
+                if why not in reported and (busy or time.monotonic() - started > REPORT_AFTER):
+                    sys.stdout.write(f"\r\n[console] {why} — waiting...\r\n")
                     sys.stdout.flush()
-                    busy_reported = True
+                    reported.add(why)
         # Poll in short bursts so stdin (Ctrl-C) is checked every 0.1 s.
         deadline = time.monotonic() + poll_interval
         while time.monotonic() < deadline:
@@ -285,10 +310,10 @@ def _wait_for_connection(port: str | None, baud: int, stdin_fd: int,
                 return None
 
 
-def _forward_keys(fd: int, ser: Connection, tee: Tee | None,
-                  disconnected: threading.Event, debug: bool) -> bool:
+def _forward_keys(fd: int, ser: Connection, disconnected: threading.Event,
+                  debug: bool) -> bool:
     """Send what is typed until the user quits (True) or the port goes away
-    (False)."""
+    (False).  The log gets it from the shell's echo."""
     while not disconnected.is_set():
         r, _, _ = select.select([fd], [], [], 0.2)
         if not r:
@@ -303,10 +328,7 @@ def _forward_keys(fd: int, ser: Connection, tee: Tee | None,
             if debug:
                 sys.stderr.write(f"[tx] {ch!r}\r\n")
                 sys.stderr.flush()
-            ser.write(ch)
-            ser.flush()
-            if tee:
-                tee.write(ch)
+            send(ser, ch)
         except serial.SerialException:
             break
     return False
@@ -343,7 +365,7 @@ def interactive_mode(port: str | None, baud: int, tee: Tee | None,
                                  daemon=True)
             t.start()
 
-            user_quit = _forward_keys(fd, ser, tee, disconnected, debug)
+            user_quit = _forward_keys(fd, ser, disconnected, debug)
 
             stop_event.set()
             t.join(timeout=1.0)
@@ -411,14 +433,15 @@ def _upload_lines(content: bytes, remote_name: str) -> list[str]:
 class _Shell:
     """Sends lines to the shell, each only after the answer to the last one."""
 
-    def __init__(self, ser: Connection):
+    def __init__(self, ser: Connection, tee: Tee | None = None):
         self.ser = ser
+        self.tee = tee          # gets everything the board sends
+        self.decoder = utf8_decoder()
         self.buf = ""           # received, not used yet (no CRs)
 
     def send(self, text: str) -> None:
         """Send text as it is; end a line with \\r."""
-        self.ser.write(text.encode("ascii"))
-        self.ser.flush()
+        send(self.ser, text.encode("ascii"))
 
     def wait(self, pattern: str, what: str, timeout: float = STEP_TIMEOUT) -> re.Match[str]:
         """Wait for pattern; drop everything up to its end."""
@@ -431,7 +454,9 @@ class _Shell:
             if time.monotonic() >= deadline:
                 raise UploadError(f"no answer from the shell ({what})")
             data = self.ser.read(self.ser.in_waiting or 1)
-            self.buf += data.decode("utf-8", errors="replace").replace("\r", "")
+            if self.tee:
+                self.tee.write(data)
+            self.buf += self.decoder.decode(data).replace("\r", "")
 
     def sync(self) -> None:
         """Get to an idle prompt.  Erase what may be half typed, then send a
@@ -474,7 +499,7 @@ def _upload(sh: _Shell, lines: list[str], name: str) -> int:
         if open_:                       # Ctrl-C or no answer: close the file
             try:
                 sh.send("\b" * LINE_MAX + ".\r")
-            except (serial.SerialException, termios.error, OSError):
+            except serial.SerialException:
                 pass
     wrote = re.search(r"fs write: wrote (\d+) bytes", m.group(1))
     if not wrote:
@@ -482,7 +507,8 @@ def _upload(sh: _Shell, lines: list[str], name: str) -> int:
     return int(wrote.group(1))
 
 
-def upload_file(ser: Connection, local_path: str, remote_name: str) -> bool:
+def upload_file(ser: Connection, local_path: str, remote_name: str,
+                tee: Tee | None = None) -> bool:
     """Upload a local text file to the Pico filesystem with `fs write`.
     Returns True only if the board reports that it stored every byte."""
     remote_name = os.path.basename(remote_name)
@@ -492,10 +518,10 @@ def upload_file(ser: Connection, local_path: str, remote_name: str) -> bool:
         size = sum(len(line) + 1 for line in lines)
         print(f"[upload] Uploading '{local_path}' -> '{remote_name}' "
               f"({len(lines)} lines, {size} bytes)...")
-        stored = _upload(_Shell(ser), lines, remote_name)
+        stored = _upload(_Shell(ser, tee), lines, remote_name)
         if stored != size:
             raise UploadError(f"the board stored {stored} bytes, not {size}")
-    except (UploadError, OSError, termios.error) as e:   # SerialException is an OSError
+    except (UploadError, OSError) as e:   # SerialException is an OSError
         print(f"[upload] ERROR: {e}")
         return False
     except KeyboardInterrupt:
@@ -654,7 +680,7 @@ def main() -> int:
             print_device_info(ser.port)
             try:
                 local_file, remote_name = args.upload
-                return 0 if upload_file(ser, local_file, remote_name) else 1
+                return 0 if upload_file(ser, local_file, remote_name, tee) else 1
             finally:
                 ser.close()
         else:
