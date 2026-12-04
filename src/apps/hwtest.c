@@ -36,6 +36,7 @@
  *   run hwtest kill-blocked    self-checking: a killed waiter is freed at once (#5)
  *   run hwtest kill-reuse      self-checking: a kill never hits another thread (#27)
  *   run hwtest kill-new        self-checking: a kill of a thread being created (#55)
+ *   run hwtest exit            self-checking: both exits, and a new thread's TID (#30, #56)
  *   run hwtest gpio            self-checking: what /dev/gpio allows and refuses (#16, #32)
  *   run hwtest wake            self-checking: a woken thread preempts lower ones at once (#41)
  *   run hwtest current         self-checking: CURRENT_TCB while changing core (#42)
@@ -101,7 +102,7 @@ static bool wk_start(const char *name, void (*fn)(void *), int arg,
 {
     pcb_t *proc = task_find_process((uint32_t)sys_getpid());
     tcb_t *t = task_create_thread_on(proc, name, fn, (void *)(intptr_t)arg, prio, 1024u,
-                                     affinity);
+                                     affinity, NULL);
     check(t != NULL, name);
     return t != NULL;
 }
@@ -539,7 +540,7 @@ static void kr_killer(void *arg)
         uint32_t made = 0u;
         for (uint32_t n = 0u; proc != NULL && n < KR_VICTIMS; n++) {
             if (task_create_thread_on(proc, "hwt-victim", kr_victim, NULL, 1u, 512u,
-                                      THREAD_AFFINITY_C1) != NULL) {
+                                      THREAD_AFFINITY_C1, NULL) != NULL) {
                 made++;
             }
         }
@@ -626,7 +627,7 @@ static void kn_maker(void *arg)
         }
         /* The thread may be gone before this returns: do not use the pointer. */
         if (task_create_thread_on(proc, "hwt-new", kn_never, NULL, 6u, 512u,
-                                  THREAD_AFFINITY_C0) == NULL) {
+                                  THREAD_AFFINITY_C0, NULL) == NULL) {
             kn_failed++;
         }
         kn_made++;
@@ -690,7 +691,7 @@ static void mode_kill_new(void)
     for (uint32_t i = 0u; i < KN_PINNED; i++) {
         int8_t core = (i & 1u) ? THREAD_AFFINITY_C1 : THREAD_AFFINITY_C0;
         if (task_create_thread_on(proc, "hwt-pinned", kn_pinned, (void *)(intptr_t)core,
-                                  1u, 512u, core) != NULL) {
+                                  1u, 512u, core, NULL) != NULL) {
             made++;
         }
         if ((i & 7u) == 7u) { sys_sleep(2); }
@@ -698,6 +699,90 @@ static void mode_kill_new(void)
     sys_sleep(50);
     check(made == KN_PINNED && kn_started == made, "threads made for one core all ran");
     check(kn_wrong_core == 0u, "and started on that core");
+}
+
+/* =========================================================================
+ * exit (#30, #56) — SYS_THREAD_CREATE must return the TID of the thread it
+ * made, even if that thread has ended by then.  A maker on core 0 makes
+ * threads that note their own TID and end, every other one with sys_exit().
+ * A thread that wakes at every tick on core 0 stops the maker anywhere it can
+ * be stopped, long enough for the new thread to run on core 1, where only a
+ * thread that keeps yielding is in its way.  Neither way to end may leave
+ * anything behind.
+ * ========================================================================= */
+#define EX_ROUNDS   10000u
+#define EX_WAIT_US  100000u
+
+static volatile uint32_t  ex_tid;                /* noted by the new thread */
+static volatile uint32_t  ex_made, ex_wrong, ex_silent, ex_after;
+static volatile bool      ex_done;
+
+static void ex_short(void *arg)
+{
+    ex_tid = (uint32_t)sys_gettid();
+    if (arg != NULL) {
+        sys_exit(1);
+        ex_after++;
+    }
+}
+
+static void ex_yielder(void *arg)
+{
+    (void)arg;
+    while (!kr_quit) {
+        sys_yield();
+    }
+}
+
+static void ex_maker(void *arg)
+{
+    (void)arg;
+    uint32_t pid = (uint32_t)sys_getpid();
+    for (uint32_t i = 0u; i < EX_ROUNDS; i++) {
+        ex_tid = 0u;
+        int32_t  tid = syscall_dispatch(SYS_THREAD_CREATE, pid, (uint32_t)(uintptr_t)ex_short,
+                                        i & 1u, 0u);
+        uint32_t t0  = time_us_32();
+        if (tid == -1) {                         /* core 1 is still freeing some */
+            sys_sleep(1);
+            continue;
+        }
+        ex_made++;
+        while (ex_tid == 0u && time_us_32() - t0 < EX_WAIT_US) { }
+        if (ex_tid == 0u) {
+            ex_silent++;
+        } else if (ex_tid != (uint32_t)tid) {
+            ex_wrong++;
+        }
+    }
+    kr_quit = ex_done = true;
+}
+
+static void mode_exit(void)
+{
+    uint32_t used_before, used_after, free_b, largest;
+    sys_sleep(50);
+    kmem_stats(&used_before, &free_b, &largest);
+
+    ex_made = ex_wrong = ex_silent = ex_after = 0u;
+    ex_done = kr_quit = false;
+    wk_start("hwt-stopper", kr_stopper, 0, 0u, THREAD_AFFINITY_C0);
+    wk_start("hwt-yield", ex_yielder, 0, 4u, THREAD_AFFINITY_C1);
+    wk_start("hwt-maker", ex_maker, 0, 1u, THREAD_AFFINITY_C0);
+    bool done = wait_flag(&ex_done, 60000u);
+    kr_quit = true;
+    sys_sleep(100);
+    kmem_stats(&used_after, &free_b, &largest);
+
+    pcb_t   *proc = task_find_process((uint32_t)sys_getpid());
+    uint32_t left = proc->thread_count;
+    shell_print("[hwtest]   %u threads made, %u wrong TIDs, %u threads left, heap %+d B\r\n",
+                (unsigned)ex_made, (unsigned)ex_wrong, (unsigned)left,
+                (int)(used_after - used_before));
+    check(done && ex_made > EX_ROUNDS / 2u && ex_silent == 0u, "the new threads all ran");
+    check(ex_wrong == 0u, "SYS_THREAD_CREATE returned their own TIDs");
+    check(ex_after == 0u, "sys_exit() did not return");
+    check(left == 1u && used_after == used_before, "both ways to end leave nothing behind");
 }
 
 /* =========================================================================
@@ -1084,6 +1169,7 @@ static const hwtest_mode_t modes[] = {
     { "kill-blocked", mode_kill_blocked, true, "a killed waiter is freed at once (#5)" },
     { "kill-reuse", mode_kill_reuse, true,  "a kill never hits another thread (#27)" },
     { "kill-new",   mode_kill_new,   true,  "a kill of a thread being created (#55)" },
+    { "exit",       mode_exit,       true,  "both ways to exit, and a new thread's TID (#30, #56)" },
     { "gpio",       mode_gpio,       true,  "what /dev/gpio allows and refuses (#16, #32)" },
     { "wake",       mode_wake,       true,  "a woken thread preempts lower ones at once (#41)" },
     { "current",    mode_current,    true,  "CURRENT_TCB is right while a thread changes core (#42)" },

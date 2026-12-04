@@ -56,6 +56,7 @@ The tests create files named `hwt_*.txt` and delete them afterwards. A
 | `test_30_stacks.py` | Runs every app that can run unattended, then reports each thread's peak stack use and a suggested `stack_size` |
 | `test_40_gpio.py` | What `/dev/gpio` allows and refuses (#16, #32). **Drives GPIO 22**, which must have nothing connected |
 | `test_45_demo.py` | A waiting `consumer` gets messages from every `producer` started after it (#10) |
+| `test_46_launch.py` | `run` arguments are freed (#34), an unknown app is reported, and `AUTORUN=` starts its app. Reboots, and puts an existing `config.txt` back |
 | `../src/apps/hwtest.c` | Device side: `run hwtest <mode>` |
 
 ## Commands go in step with the shell, never on a timer
@@ -112,6 +113,7 @@ apps) handles those in two ways:
 | `kill-blocked` | self-checking | a thread killed while blocked on a semaphore, event flags, a queue (either side) or a mutex is freed at once; then `MAX_THREADS` + 8 kills in a row leak nothing (#5) |
 | `kill-reuse` | self-checking | kills 1000 processes while their threads exit and other threads take over their TCBs; none of those may die (#27) |
 | `kill-new` | self-checking | kills 10,000 threads, each at the moment it can first be found; none may run or leak memory. Then checks that threads made for one core start there (#55) |
+| `exit` | self-checking | 10,000 threads note their TID and end at once, half with `sys_exit()`, while the maker is interrupted at every tick; `SYS_THREAD_CREATE` must have returned that TID, and nothing may be left behind (#30, #56) |
 | `gpio` | self-checking | bad arguments and system pins are refused; an unused pin works at once; a pin used by PWM is left alone (#16, #32). Drives GPIO 22 |
 | `wake` | self-checking | times wake-ups from a sleep and from a semaphore against busy lower-priority threads on each core (limit 2.5 ms), then checks that three equal busy threads share two cores fairly while being interrupted (#41) |
 | `current` | self-checking | three threads keep changing core for 4 s and compare `CURRENT_TCB` with their own TCB (#42) |

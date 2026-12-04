@@ -92,13 +92,13 @@ int32_t syscall_dispatch(uint32_t num,
         if (proc == NULL) {
             return -1;
         }
-        tcb_t *t = task_create_thread(proc, "thread", entry, arg,
-                                      4 /* default priority */,
-                                      DEFAULT_STACK_SIZE);
-        if (t == NULL) {
+        uint32_t tid;
+        if (task_create_thread_on(proc, "thread", entry, arg,
+                                  4 /* default priority */, DEFAULT_STACK_SIZE,
+                                  THREAD_AFFINITY_ANY, &tid) == NULL) {
             return -1;
         }
-        return (int32_t)t->tid;
+        return (int32_t)tid;
     }
 
     /* ------------------------------------------------------------------
@@ -106,32 +106,8 @@ int32_t syscall_dispatch(uint32_t num,
      *
      * a0 = int exit_code
      * ------------------------------------------------------------------ */
-    case SYS_EXIT: {
-        if (CURRENT_TCB != NULL) {
-            CURRENT_TCB->state = THREAD_ZOMBIE;
-        }
-        /* Update process exit code if it owns no more live threads. */
-        if (CURRENT_TCB != NULL) {
-            pcb_t *proc = task_find_process(CURRENT_TCB->pid);
-            if (proc != NULL) {
-                proc->exit_code = (int)a0;
-                /* Check whether all threads in the process are zombies. */
-                bool all_dead = true;
-                for (uint32_t i = 0; i < proc->thread_count; i++) {
-                    tcb_t *t = proc->threads[i];
-                    if (t != NULL && t->state != THREAD_ZOMBIE) {
-                        all_dead = false;
-                        break;
-                    }
-                }
-                if (all_dead) {
-                    proc->alive = false;
-                }
-            }
-        }
-        sched_yield();
-        return 0;
-    }
+    case SYS_EXIT:
+        task_exit((int)a0);   /* does not return */
 
     /* ------------------------------------------------------------------
      * SYS_YIELD — voluntarily give up the CPU.
@@ -269,14 +245,14 @@ int32_t syscall_dispatch(uint32_t num,
      * SYS_PS — print a summary of all processes (to stdout / USB console).
      * ------------------------------------------------------------------ */
     case SYS_PS: {
-        shell_print("PID  NAME             THREADS  ALIVE\n");
-        shell_print("---  ---------------  -------  -----\n");
+        shell_print("PID  NAME             THREADS  ALIVE\r\n");
+        shell_print("---  ---------------  -------  -----\r\n");
         for (int i = 0; i < MAX_PROCESSES; i++) {
             pcb_t *p = task_get_process_slot(i);
             if (p == NULL) {
                 continue;
             }
-            shell_print("%-4u %-16s %-8u %s\n",
+            shell_print("%-4u %-16s %-8u %s\r\n",
                    (unsigned)p->pid, p->name, (unsigned)p->thread_count,
                    p->alive ? "yes" : "no");
         }

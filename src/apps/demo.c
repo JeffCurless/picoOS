@@ -18,6 +18,7 @@
 #ifdef PICOOS_WIFI_ENABLE
 #include "scantest.h"
 #endif
+#include "../kernel/mem.h"
 #include "../kernel/sync.h"
 #include "../kernel/syscall.h"
 #include "../kernel/task.h"   /* CURRENT_TCB, THREAD_AFFINITY_* */
@@ -71,7 +72,7 @@ void demo_ipc_init(void)
  * ========================================================================= */
 void demo_producer(void *arg)
 {
-    (void)arg;
+    kfree(arg);   /* the argument of "run", unused; NULL is fine */
 
     CURRENT_TCB->affinity = THREAD_AFFINITY_C0;
     shell_print("[producer] core %u: starting\r\n", (unsigned)sys_getcore());
@@ -101,7 +102,7 @@ void demo_producer(void *arg)
  * ========================================================================= */
 void demo_consumer(void *arg)
 {
-    (void)arg;
+    kfree(arg);   /* the argument of "run", unused; NULL is fine */
 
     CURRENT_TCB->affinity = THREAD_AFFINITY_C1;
     shell_print("[consumer] core %u: starting\r\n", (unsigned)sys_getcore());
@@ -125,7 +126,7 @@ void demo_consumer(void *arg)
  * ========================================================================= */
 void demo_sensor(void *arg)
 {
-    (void)arg;
+    kfree(arg);   /* the argument of "run", unused; NULL is fine */
 
     uint32_t tick = 0u;
 

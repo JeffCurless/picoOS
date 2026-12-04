@@ -301,6 +301,27 @@ race, but that only makes the bookkeeping safe; it is not protection.
 
 ---
 
+## 13. No exit status and no wait
+
+**Current behavior**: `sys_exit(code)` stores the code in the process's PCB, but
+the scheduler frees the PCB with the last thread. No other process can read the
+code, and nothing tells a parent that its child has ended: `parent_pid` is
+always 0. An app that starts threads has to make its own signal, as `pi` does
+with a semaphore.
+
+**File:line**: `src/kernel/task.c` (`task_exit`, `task_free_thread`)
+
+**Better implementation**: Record the parent, keep an ended process as a small
+zombie record with its exit code, and add a `SYS_WAIT` that blocks until a child
+ends, returns the code and frees the record. Then decide who cleans up when the
+parent ends first.
+
+**SRAM impact**: None; the PCB has the fields already.
+
+**Difficulty**: Medium
+
+---
+
 ## SRAM Impact Summary
 
 None of the fixes above saves SRAM. Thread stacks are already `kmalloc`'d from

@@ -102,6 +102,39 @@ static uint32_t app_stack_size(const app_entry_t *app)
     return (app->stack_size != 0u) ? app->stack_size : (uint32_t)DEFAULT_STACK_SIZE;
 }
 
+/* launch_app — start an app_table[] app as a process of its own, with a PID
+ * from range.  Also used by every launcher.  Returns NULL and fills in *pid and
+ * *tid, or returns what went wrong.  arg is the app's from then on, but still
+ * the caller's after a failure. */
+static const char *launch_app(const char *name, pid_range_t range, void *arg,
+                              uint32_t *pid, uint32_t *tid)
+{
+    const app_entry_t *app = NULL;
+    for (int i = 0; i < app_table_size && app == NULL; i++) {
+        if (strcmp(app_table[i].name, name) == 0) {
+            app = &app_table[i];
+        }
+    }
+    if (app == NULL) {
+        return "not found";
+    }
+
+    *pid = task_alloc_pid(range);
+    if (*pid == 0u) {
+        return "not started: too many of its kind are running (no free PID)";
+    }
+    pcb_t *proc = task_create_process(app->name, *pid);
+    if (proc == NULL) {
+        return "not started: process table full";
+    }
+    if (task_create_thread_on(proc, app->name, app->entry, arg, app->priority,
+                              app_stack_size(app), THREAD_AFFINITY_ANY, tid) == NULL) {
+        task_free_process(proc);
+        return "not started: thread table or heap full, or stack_size below MIN_STACK_SIZE";
+    }
+    return NULL;
+}
+
 /* --- ps ------------------------------------------------------------------ */
 static int cmd_ps(int argc, char **argv)
 {
@@ -712,50 +745,29 @@ static int cmd_run(int argc, char **argv)
         return 0;
     }
 
-    const char *appname = argv[1];
-    for (int i = 0; i < app_table_size; i++) {
-        if (strcmp(app_table[i].name, appname) == 0) {
-            /* PIDs 100..199 are for apps started with 'run'. */
-            uint32_t pid = task_alloc_pid(PID_RANGE_RUN);
-
-            /* If an extra argument was supplied, copy it to the kernel heap
-             * and pass the pointer as the thread's arg.  The launched app
-             * owns the allocation and must call kfree(arg) when done.
-             * argv[2] points into the shell's line buffer which is reused
-             * after cmd_run returns, so we must copy rather than alias. */
-            char *app_arg = NULL;
-            if (argc >= 3 && argv[2] != NULL) {
-                size_t len = strlen(argv[2]);
-                app_arg = (char *)kmalloc(len + 1u);
-                if (app_arg != NULL) {
-                    memcpy(app_arg, argv[2], len + 1u);
-                }
-            }
-
-            pcb_t *proc = task_create_process(appname, pid);
-            if (proc == NULL) {
-                shell_println("run: cannot create process (pool full)");
-                if (app_arg != NULL) { kfree(app_arg); }
-                return -1;
-            }
-            tcb_t *t = task_create_thread(proc, appname,
-                                          app_table[i].entry, app_arg,
-                                          app_table[i].priority,
-                                          app_stack_size(&app_table[i]));
-            if (t == NULL) {
-                shell_println("run: cannot create thread (pool or heap full, or stack_size below MIN_STACK_SIZE)");
-                task_free_process(proc);
-                if (app_arg != NULL) { kfree(app_arg); }
-                return -1;
-            }
-            shell_print("run: started '%s' as PID %u TID %u\r\n",
-                        appname, (unsigned)pid, (unsigned)t->tid);
-            return 0;
+    /* The app gets its own copy of the argument and must kfree() it: argv[2]
+     * points into the line buffer, which is reused when we return. */
+    char *app_arg = NULL;
+    if (argc >= 3) {
+        size_t size = strlen(argv[2]) + 1u;
+        app_arg = (char *)kmalloc(size);
+        if (app_arg == NULL) {
+            shell_println("run: out of memory");
+            return -1;
         }
+        memcpy(app_arg, argv[2], size);
     }
 
-    shell_print("run: app '%s' not found\r\n", appname);
-    return -1;
+    uint32_t    pid, tid;
+    const char *err = launch_app(argv[1], PID_RANGE_RUN, app_arg, &pid, &tid);
+    if (err != NULL) {
+        kfree(app_arg);
+        shell_print("run: app '%s' %s\r\n", argv[1], err);
+        return -1;
+    }
+    shell_print("run: started '%s' as PID %u TID %u\r\n",
+                argv[1], (unsigned)pid, (unsigned)tid);
+    return 0;
 }
 
 /* =========================================================================
@@ -910,28 +922,14 @@ static void btn_monitor_thread(void *arg)
                 continue;
             }
 
-            /* Find entry point in app_table and launch */
-            for (int j = 0; j < app_table_size; j++) {
-                if (strcmp(app_table[j].name, btn_bindings[i].appname) != 0)
-                    continue;
-                pcb_t *proc = task_create_process(btn_bindings[i].appname,
-                                                   task_alloc_pid(PID_RANGE_BUTTON));
-                if (!proc) {
-                    shell_print("[shell] btn: process pool full\r\n");
-                    break;
-                }
-                tcb_t *t = task_create_thread(proc, btn_bindings[i].appname,
-                                              app_table[j].entry, NULL,
-                                              app_table[j].priority,
-                                              app_stack_size(&app_table[j]));
-                if (!t) {
-                    shell_print("[shell] btn: thread pool full\r\n");
-                    task_free_process(proc);
-                    break;
-                }
+            uint32_t    pid, tid;
+            const char *err = launch_app(btn_bindings[i].appname, PID_RANGE_BUTTON,
+                                         NULL, &pid, &tid);
+            if (err != NULL) {
+                shell_print("[shell] btn: app '%s' %s\r\n", btn_bindings[i].appname, err);
+            } else {
                 shell_print("[shell] btn: started '%s' PID %u TID %u\r\n",
-                       btn_bindings[i].appname, (unsigned)proc->pid, (unsigned)t->tid);
-                break;
+                       btn_bindings[i].appname, (unsigned)pid, (unsigned)tid);
             }
         }
     }
@@ -1025,30 +1023,14 @@ static void shell_autorun_init(void)
 
     if (appname[0] == '\0') return;
 
-    for (int i = 0; i < app_table_size; i++) {
-        if (strcmp(app_table[i].name, appname) != 0) continue;
-
-        pcb_t *proc = task_create_process(appname,
-                                          task_alloc_pid(PID_RANGE_AUTORUN));
-        if (!proc) {
-            shell_print("[shell] autorun: process pool full\r\n");
-            return;
-        }
-        tcb_t *t = task_create_thread(proc, appname,
-                                      app_table[i].entry, NULL,
-                                      app_table[i].priority,
-                                      app_stack_size(&app_table[i]));
-        if (!t) {
-            shell_print("[shell] autorun: thread pool full\r\n");
-            task_free_process(proc);
-            return;
-        }
+    uint32_t    pid, tid;
+    const char *err = launch_app(appname, PID_RANGE_AUTORUN, NULL, &pid, &tid);
+    if (err != NULL) {
+        shell_print("[shell] autorun: app '%s' %s\r\n", appname, err);
+    } else {
         shell_print("[shell] autorun: started '%s' PID %u TID %u\r\n",
-               appname, (unsigned)proc->pid, (unsigned)t->tid);
-        return;
+               appname, (unsigned)pid, (unsigned)tid);
     }
-
-    shell_print("[shell] autorun: app '%s' not found\r\n", appname);
 }
 
 /* =========================================================================

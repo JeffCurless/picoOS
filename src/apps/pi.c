@@ -168,7 +168,7 @@ void pi_estimate(void *arg)
         pi_args[i].n    = PI_PER_WORKER;
         pi_args[i].hits = 0u;
         if (task_create_thread_on(proc, "pi-worker", pi_worker, &pi_args[i],
-                                  4u, DEFAULT_STACK_SIZE, affinity[i]) == NULL) {
+                                  4u, DEFAULT_STACK_SIZE, affinity[i], NULL) == NULL) {
             shell_print("[pi] ERROR: could not create worker %u "
                         "(out of threads or heap)\r\n", (unsigned)i);
             break;

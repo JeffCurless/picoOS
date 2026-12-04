@@ -132,6 +132,12 @@ def test_device_kill_new(ctx: Context) -> None:
     run_device_test(ctx.pico, "kill-new", timeout=90.0)
 
 
+def test_device_exit(ctx: Context) -> None:
+    """#30, #56: both ways to end a thread leave nothing behind, and
+    SYS_THREAD_CREATE returns the right TID even for a thread that ended."""
+    run_device_test(ctx.pico, "exit", timeout=90.0)
+
+
 def test_device_kill_blocked(ctx: Context) -> None:
     """#5: a thread killed while it waits on a semaphore, event flags, a
     message queue (either side) or a mutex that is never signalled is freed
