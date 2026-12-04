@@ -80,7 +80,7 @@ The wake path (`kmutex_unlock`, `ksemaphore_signal`, `event_flags_set`, the othe
 | --- | --- | --- | --- |
 | `kmutex_t` | `owner_tid`, `count` | 1 | Non-recursive; unlock does not check the caller is the owner; no priority inheritance; a woken waiter can lose the race to a new caller |
 | `ksemaphore_t` | `count` | 1 | Count never goes negative here, despite the header comment saying it does |
-| `event_flags_t` | `flags` | 1, plus a global `event_waiter_pool[16]` holding each waiter's mask | `event_flags_set` nests `event_pool_lock` inside the stripe and wakes every satisfied waiter |
+| `event_flags_t` | `flags` | 1, plus a global `event_waiter_pool[MAX_THREADS]` holding each waiter's mask | `event_flags_set` nests `event_pool_lock` inside the stripe and wakes every satisfied waiter |
 | `mqueue_t` | ring of 16 × 64 B, `head`, `tail`, `count` | 2 (senders, receivers) | `memcpy` of up to 64 B runs with IRQs off; `try_` variants never block |
 
 CLAUDE.md lists pipes and ring buffers under sync, but there is no pipe type in `sync.h` today.

@@ -621,11 +621,11 @@ upload a new copy with `tools/console.py --upload config.txt config.txt`), or
 
 `shell_autorun_init()` in `src/shell/shell.c`, called from `shell_init()`:
 
-1. Opens `config.txt`.  No file means nothing happens.
-2. Reads **only the first 255 bytes** and looks for the first line starting
-   with `AUTORUN=`.
-3. Takes the rest of the line as the app name (up to 31 characters).
-4. Looks it up in `app_table[]`, creates a process with a PID from 50–99 and one
+1. Calls `config_get("AUTORUN", …)`, which reads `config.txt` line by line up to
+   the first line with that key.  No file means nothing happens.
+2. Takes the rest of the line, without spaces around it, as the app name (up to
+   31 characters).
+3. Looks it up in `app_table[]`, creates a process with a PID from 50–99 and one
    thread with the table's priority and a `DEFAULT_STACK_SIZE` stack, and
    prints `[shell] autorun: started ...`.
 
@@ -636,11 +636,8 @@ upload a new copy with `tools/console.py --upload config.txt config.txt`), or
   `task_create_thread`.
 - **No argument.**  The app is started with `arg = NULL`.  Read settings from
   `config.txt` yourself if it needs them (see "config.txt reference").
-- **Exact match.**  `AUTORUN=myapp ` with a trailing space looks for an app
-  called `myapp ` and fails with `[shell] autorun: app 'myapp ' not found`.
-  `fs append` does not add trailing spaces; watch for them in uploaded files.
-- **First 255 bytes.**  Keep `AUTORUN=` (and `BUTTONx=`) lines near the top
-  of `config.txt`.  A line past byte 255 is silently ignored.
+- **The name must match** `app_table[]`, including upper and lower case.  Spaces
+  before and after it do not matter.
 - **Errors** are printed at boot as `[shell] autorun: app '<name>'` and the
   reason: `not found`, or `not started:` with what ran out.  Connect the console before the
   shell starts (the boot waits up to 3 s for USB) to see them.
@@ -659,7 +656,8 @@ pico> reboot
 At boot the shell prints `[shell] btn A -> pi` for each binding and starts a
 `btn-mon` thread (priority 3) that polls the buttons every 100 ms.  A press
 starts the app with a PID from 200–299; pressing again while that app is still
-running is ignored.  App names for buttons are limited to 15 characters.
+running is ignored.  If there is no such app, the shell prints
+`[shell] BUTTONA: app '<name>' not found` at boot and leaves the button unbound.
 
 ---
 
@@ -673,7 +671,8 @@ firmware reads:
 | Key | Read by | Value | Default if absent |
 |-----|---------|-------|-------------------|
 | `AUTORUN` | shell, at boot (all builds) | App name from `app_table[]`, up to 31 chars | No app is started |
-| `BUTTONA`, `BUTTONB`, `BUTTONX`, `BUTTONY` | shell, at boot (display builds) | App name, up to 15 chars | Button is unbound; `btn-mon` thread is not created if no button is bound |
+| `BUTTONA`, `BUTTONB`, `BUTTONX`, `BUTTONY` | shell, at boot (display builds) | App name from `app_table[]`, up to 31 chars | Button is unbound; `btn-mon` thread is not created if no button is bound |
+
 Example that starts `sensor` at boot and binds buttons A and B:
 
 ```
@@ -682,17 +681,15 @@ BUTTONA=pi
 BUTTONB=producer
 ```
 
-Parsing rules (the same for every reader):
+How the shell reads it (an app that reads its own keys has its own rules):
 
-- **Only the first 255 bytes** of the file are read.  A line that starts past
-  byte 255, or is cut off there, is ignored or truncated.
-- **Keys are case-sensitive** and must start in column 1.  There is no
-  whitespace trimming: `SSID = Net` is not recognised, and `PASSWORD=abc `
-  sets a four-character password ending in a space.
+- **The file may have any length.**  Of each line the first 79 characters count.
+- **Keys are case-sensitive.**  Spaces and tabs around the key and the value are
+  removed, so `AUTORUN = sensor` works.
 - **Lines may end in `\n` or `\r\n`.**  Blank lines are skipped.
 - **Unknown lines are ignored**, so a line such as `# comment` is harmless,
   and each reader skips the other readers' keys.
-- **Duplicates:** the shell uses the first `AUTORUN=`.
+- **Duplicates:** the first line of a key that has a value is used.
 - Values longer than the limit are truncated silently.
 
 `src/apps/wifi_test.c` reads `SSID` and `PASSWORD`, but it is not part of the
@@ -711,5 +708,5 @@ build.  If you add an app that reads its own keys, add them to this table.
 | `mem` shows `*** OVERFLOWED ***` | Stack too small — move work to a thread created with `DEEP_STACK_SIZE`, or make large locals `static` |
 | `fs_open` returns -1 on second write fd | Only one write fd allowed at a time — close it first |
 | `shell_print` output appears corrupted | Missing `\r` before `\n` — use `\r\n` throughout |
-| AUTORUN app does not start | Name does not match `app_table[]` exactly (check for trailing spaces), the line is past the first 255 bytes of `config.txt`, or it is not the first `AUTORUN=` line |
+| AUTORUN app does not start | Name does not match `app_table[]` exactly, or it is not the first `AUTORUN=` line |
 | WiFi app works from `run` but not from a plain-pico build | Entry or source not wrapped in the `PICOOS_WIFI_ENABLE` / `PICOOS_HAS_WIFI` guards |

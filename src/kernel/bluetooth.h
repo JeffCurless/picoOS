@@ -118,8 +118,8 @@ typedef struct {
  * up a little later: until then the state is BT_STATE_OFF. */
 void          bt_init(void);
 bt_state_t    bt_get_state(void);
-/* Start a one-shot scan of about 6.4 s.  Returns at once; poll
- * bt_scan_is_done().  0, or -1 if the radio is off or a scan is running.  The
+/* Start a one-shot scan of about 6.4 s, plus up to 8 s if names of Classic
+ * devices are still missing then.  Returns at once; poll bt_scan_is_done().  0, or -1 if the radio is off or a scan is running.  The
  * BLE half goes on after that, until bt_scan_stop(). */
 int           bt_scan(void);
 /* 1 once the last bt_scan() has finished, else 0. */
@@ -198,7 +198,7 @@ int           bt_scan_wait(const bt_scan_list_t **list);
 bool          bt_scan_running(void);
 
 /* Kernel internal: called by the wifi-poll thread every 10 ms to publish
- * windows and restart inquiry.  Apps do not call this. */
+ * windows, restart inquiry, and end a one-shot scan whose names do not come.  Apps do not call this. */
 void          bt_scan_poll(void);
 
 /* --- Host / LSP stubs ---------------------------------------------------- */
@@ -218,6 +218,7 @@ static inline int  hci_power_control(int m)        { (void)m; return 0; }
 static inline void hci_set_inquiry_mode(int m)     { (void)m; }
 static inline void hci_add_event_handler(btstack_packet_callback_registration_t *r) { (void)r; }
 static inline int  gap_inquiry_start(uint8_t d)    { (void)d; return 0; }
+static inline void gap_set_page_timeout(uint16_t t) { (void)t; }
 static inline int  gap_inquiry_stop(void)          { return 0; }
 static inline void gap_set_scan_parameters(uint8_t t, uint16_t i, uint16_t w)
     { (void)t; (void)i; (void)w; }

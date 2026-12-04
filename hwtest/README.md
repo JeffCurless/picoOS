@@ -56,7 +56,7 @@ The tests create files named `hwt_*.txt` and delete them afterwards. A
 | `test_30_stacks.py` | Runs every app that can run unattended, then reports each thread's peak stack use and a suggested `stack_size` |
 | `test_40_gpio.py` | What `/dev/gpio` allows and refuses (#16, #32). **Drives GPIO 22**, which must have nothing connected |
 | `test_45_demo.py` | A waiting `consumer` gets messages from every `producer` started after it (#10) |
-| `test_46_launch.py` | `run` arguments are freed (#34), an unknown app is reported, and `AUTORUN=` starts its app. Reboots, and puts an existing `config.txt` back |
+| `test_46_launch.py` | `run` arguments are freed (#34), an unknown app is reported, two runs of `pi` do not disturb each other (#19), and `AUTORUN=` and `BUTTONx=` lines are read (#23). Reboots, and puts an existing `config.txt` back |
 | `../src/apps/hwtest.c` | Device side: `run hwtest <mode>` |
 
 ## Commands go in step with the shell, never on a timer

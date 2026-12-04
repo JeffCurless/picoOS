@@ -25,21 +25,15 @@ entries are both, and say so.
 
 | # | Severity | Area | Issue |
 |---|---|---|---|
-| 9 | Medium | bluetooth | One-shot `bt scan` drops Classic name requests |
 | 13 | Medium | sync | L2 ignored waiter-pool failure, L3 same-stripe nesting deadlock, L4 `spinlock_init` panic |
 | 45 | Medium | console | USB stops while a thread that is printing is starved by busy ones |
 | 51 | Low | RAM | `mem_report.py` overstates free SRAM by 8 KB; smaller RAM savings left |
 | 52 | Low | wifi | DHCP server gives away an address in use, and offers a declined one again |
 | 53 | Low | wifi | WiFi console: unfinished input passes to the next computer; a reset board is not noticed |
-| 19 | Low | apps | Two `pi` runs at once share the same static state |
 | 20 | Low | sync | L5 no owner check in `kmutex_unlock`, L6 queue copy with IRQs off, L8 unused functions |
 | 22 | Low | kernel | Panic paths call `tud_task()` directly |
-| 23 | Low | shell | `config.txt`: unknown button apps accepted, no trimming, 255-byte limit |
-| 25 | Low | kernel | Idea: slab allocator for thread stacks |
 | 28 | Low | kernel | `sched_next_thread` returns a stale thread when nothing is ready |
 | 29 | Low | kernel | The first thread on each core is never reaped if it returns |
-| 33 | Low | sync | Mutex/semaphore barging; no priority inheritance (teaching point) |
-| 35 | Low | docs | Stale comments and docs (thread count, "boundary-tag" heap) |
 | 36 | Low | size | Float printf and lwIP asserts still built in |
 | 38 | Low | cleanup | Duplicated code in the shell and `sync.c` |
 | 40 | Low | RAM | `scantest` keeps ~13 KB of static buffers when not running |
@@ -48,20 +42,6 @@ entries are both, and say so.
 ---
 
 ## Medium
-
-### #9 — One-shot `bt scan` drops Classic name requests
-
-**Where:** `name_request()`, `name_request_next()`, `packet_handler()` in
-`src/kernel/bluetooth.c`.
-
-Only one remote-name request can be outstanding. In continuous mode a busy
-request is queued in the name cache and sent by `name_request_next()` when the
-previous one completes. In one-shot mode (`bt scan`) `name_request_next()` is
-never called, so a request that finds the controller busy is just dropped, and
-those Classic devices show no name.
-
-**Fix idea:** call `name_request_next()` on name completion in one-shot mode
-too, or queue the pending addresses for the one-shot scan.
 
 ### #13 — Locking findings L2, L3, L4
 
@@ -152,17 +132,6 @@ Reproduced on the PC:
 - No test sends data over the WiFi console. `test_access_point` only starts and
   stops it.
 
-### #19 — Two `pi` runs at once share the same static state
-
-**Where:** `pi_args[]` and `pi_done` in `src/apps/pi.c`.
-
-The worker arguments and the completion semaphore are file-scope statics. A
-second `run pi` while the first is still running reinitialises them under the
-first run's workers, mixing up their results and completion count.
-
-**Fix idea:** allocate the state per run (kmalloc), or refuse a second
-concurrent run.
-
 ### #20 — Locking findings L5, L6, L8
 
 **Where:** `src/kernel/sync.c`; details in [locking.md](locking.md).
@@ -183,24 +152,6 @@ Everywhere else, threads service USB through `dev_console_poll()`, which
 serialises with the SDK. The two panic handlers pump `tud_task()` directly to
 get their message out. The system is halted at that point, so the impact is
 small.
-
-### #23 — `config.txt` parsing gaps
-
-**Where:** `shell_autorun_init()` and `shell_btn_init()` / `parse_btn_config()`
-in `src/shell/shell.c`.
-
-- `BUTTONx=` naming an app that is not in `app_table[]` is accepted at boot;
-  pressing the button then only prints an error on the console.
-- No key or value is trimmed, so `AUTORUN= pi` or a trailing space does not
-  match.
-- Only the first 255 bytes of the file are read.
-
-### #25 — Idea: slab allocator for thread stacks
-
-Stacks come from the general heap (`kmalloc`), so threads of different stack
-sizes fragment it. A slab of fixed-size stack blocks would avoid that. This is
-an improvement idea rather than a bug; it belongs in
-[imperfections.md](imperfections.md) when written up.
 
 ### #28 — `sched_next_thread` returns a stale thread when nothing is ready
 
@@ -224,25 +175,6 @@ returns, the core loops in WFI and the thread is never reaped. Today the first
 thread is the highest-priority eligible one (the shell on core 0), and none of
 the threads that can start first ever returns.
 
-### #33 — Mutex and semaphore barging (teaching point)
-
-**Where:** `kmutex_lock()` / `ksemaphore_wait()` in `src/kernel/sync.c`.
-
-A woken waiter must retry, and a thread arriving at the same moment can take
-the mutex or count first; the woken thread then queues again at the tail. FIFO
-order is not guaranteed and starvation is possible. There is no priority
-inheritance either. Both are worth keeping as teaching points, but should be
-listed in imperfections.md.
-
-### #35 — Stale comments and docs
-
-- `src/kernel/sync.c` (event flags): "MAX_THREADS is small (16)"; it is 32.
-- `docs/locking.md`: `event_waiter_pool[16]`; it is `MAX_THREADS` (32).
-- `docs/imperfections.md` and `docs/design.md` call the heap "boundary-tag".
-  Blocks have only a header, no footer: `kfree()` walks the list from the
-  start to merge with the previous block, O(n), with IRQs off, and it also
-  runs from PendSV (when a zombie is reaped).
-
 ### #36 — Float printf and lwIP asserts still built in
 
 **Where:** build configuration (`src/CMakeLists.txt`, `src/lwipopts.h`).
@@ -258,8 +190,7 @@ The build uses `-Os` since 0.5.0. Two measured savings remain:
 
 ### #38 — Duplicated code
 
-- `src/shell/shell.c`: `shell_run()` repeats `shell_readline()`; `config.txt`
-  is read and parsed twice; `fs write` and `fs append` each join their arguments.
+- `src/shell/shell.c`: `shell_run()` repeats `shell_readline()`; `fs write` and `fs append` each join their arguments.
 - `src/kernel/sync.c`: each of the five `*_dbg` variants copies its blocking
   loop (debug builds only).
 - The event-waiter pool could live in `tcb_t`, which removes
@@ -310,6 +241,12 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
+| 35 | Stale comments and docs (thread count, "boundary-tag" heap) | 0.6.8 | |
+| 33 | Mutex and semaphore barging, no priority inheritance: now number 15 in [imperfections.md](imperfections.md) | 0.6.8 | |
+| 25 | Idea of a slab allocator for thread stacks: now number 14 in [imperfections.md](imperfections.md) | 0.6.8 | |
+| 23 | `config.txt`: unknown button apps were accepted, spaces were not trimmed, and only 255 bytes were read | 0.6.8 | |
+| 19 | Two `pi` runs at once shared the same static state | 0.6.8 | |
+| 9 | One-shot `bt scan` ended before Classic devices could be asked for their names | 0.6.8 | |
 | 56 | The TID reported for a new thread could be wrong if the thread ended at once | 0.6.6 | 3a6135f |
 | 34 | `run <app> <arg>` leaked the argument in the demo apps; a full PID range was reported as "pool full" | 0.6.6 | 3a6135f |
 | 30 | `sys_exit()` and returning from a thread did different things, the first without a lock | 0.6.6 | 3a6135f |

@@ -333,7 +333,7 @@ A practical approach:
 
 * **simple heap allocator**
 
-  * first-fit or boundary-tag allocator
+  * first-fit allocator
   * one global heap first
   * per-process heaps later
 

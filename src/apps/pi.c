@@ -66,21 +66,28 @@ static const int8_t pi_affinity_single[PI_NUM_WORKERS] = {
 };
 
 /* -------------------------------------------------------------------------
- * Shared state
+ * State shared by the coordinator and its workers
  *
- * Static so the coordinator and workers can share without an extra pointer.
- * Running pi_estimate twice concurrently would alias these; for an
- * interactive shell demo that is not a concern.
+ * Each run allocates its own, so two runs at once do not disturb each other.
+ * It is on the heap and not on the coordinator's stack because a kill takes
+ * the threads of a process one by one: a worker may still use it when the
+ * coordinator and its stack are gone.  The price is that a killed run never
+ * frees it.
  * ------------------------------------------------------------------------- */
 
+typedef struct pi_run pi_run_t;
+
 typedef struct {
+    pi_run_t *run;      /* the run this worker belongs to                   */
     uint32_t seed;      /* per-worker LCG seed (set before thread creation) */
     uint32_t n;         /* number of darts to throw                         */
     uint32_t hits;      /* result written by worker before signalling        */
 } pi_worker_arg_t;
 
-static pi_worker_arg_t pi_args[PI_NUM_WORKERS];
-static ksemaphore_t    pi_done;
+struct pi_run {
+    pi_worker_arg_t args[PI_NUM_WORKERS];
+    ksemaphore_t    done;       /* signalled once by each worker */
+};
 
 /* -------------------------------------------------------------------------
  * pi_worker
@@ -114,7 +121,7 @@ static void pi_worker(void *arg)
     }
 
     a->hits = hits;
-    ksemaphore_signal(&pi_done);
+    ksemaphore_signal(&a->run->done);
     /* Return → thread_exit() → ZOMBIE → scheduler reaps */
 }
 
@@ -135,6 +142,13 @@ void pi_estimate(void *arg)
         kfree(arg);
     }
 
+    pi_run_t *run = kmalloc(sizeof(*run));
+    if (run == NULL) {
+        shell_print("[pi] ERROR: out of heap\r\n");
+        return;
+    }
+    ksemaphore_init(&run->done, 0);
+
     const int8_t *affinity = single_core ? pi_affinity_single : pi_affinity_dual;
     const char   *mode_str = single_core ? "single-core (all workers on core 0)"
                                          : "dual-core (workers 0,1→core 0  2,3→core 1)";
@@ -145,8 +159,6 @@ void pi_estimate(void *arg)
                 (unsigned)PI_TOTAL_SAMPLES,
                 (unsigned)PI_NUM_WORKERS,
                 (unsigned)PI_PER_WORKER);
-
-    ksemaphore_init(&pi_done, 0);
 
     pcb_t *proc = task_find_process((uint32_t)sys_getpid());
 
@@ -161,13 +173,14 @@ void pi_estimate(void *arg)
 
     /* task_create_thread_on returns NULL when the thread pool or heap is
      * exhausted.  Stop at the first failure: a missing worker would never
-     * signal pi_done, and waiting for it would hang this thread forever. */
+     * signal run->done, and waiting for it would hang this thread forever. */
     uint32_t started = 0u;
     for (uint32_t i = 0u; i < PI_NUM_WORKERS; i++) {
-        pi_args[i].seed = seeds[i];
-        pi_args[i].n    = PI_PER_WORKER;
-        pi_args[i].hits = 0u;
-        if (task_create_thread_on(proc, "pi-worker", pi_worker, &pi_args[i],
+        run->args[i].run  = run;
+        run->args[i].seed = seeds[i];
+        run->args[i].n    = PI_PER_WORKER;
+        run->args[i].hits = 0u;
+        if (task_create_thread_on(proc, "pi-worker", pi_worker, &run->args[i],
                                   4u, DEFAULT_STACK_SIZE, affinity[i], NULL) == NULL) {
             shell_print("[pi] ERROR: could not create worker %u "
                         "(out of threads or heap)\r\n", (unsigned)i);
@@ -176,11 +189,11 @@ void pi_estimate(void *arg)
         started++;
     }
 
-    /* Wait for every worker that did start — each signals pi_done once on
-     * completion.  Even on failure we must wait: running workers still write
-     * to pi_args[] and signal pi_done, which a later run would re-initialise. */
+    /* Wait for every worker that did start — each signals run->done once on
+     * completion.  Even on failure we must wait: running workers still use
+     * *run, which is freed below. */
     for (uint32_t i = 0u; i < started; i++) {
-        ksemaphore_wait(&pi_done);
+        ksemaphore_wait(&run->done);
         shell_print("[pi] %u/%u workers done\r\n",
                     (unsigned)(i + 1u), (unsigned)started);
     }
@@ -188,6 +201,7 @@ void pi_estimate(void *arg)
     if (started < PI_NUM_WORKERS) {
         shell_print("[pi] aborted: only %u of %u workers started\r\n",
                     (unsigned)started, (unsigned)PI_NUM_WORKERS);
+        kfree(run);
         return;
     }
 
@@ -200,9 +214,10 @@ void pi_estimate(void *arg)
     for (uint32_t i = 0u; i < PI_NUM_WORKERS; i++) {
         shell_print("[pi]   worker %u (core %d): %u hits\r\n",
                     (unsigned)i, (int)affinity[i],
-                    (unsigned)pi_args[i].hits);
-        total_hits += pi_args[i].hits;
+                    (unsigned)run->args[i].hits);
+        total_hits += run->args[i].hits;
     }
+    kfree(run);
 
     /*
      * π ≈ 4 × total_hits / PI_TOTAL_SAMPLES

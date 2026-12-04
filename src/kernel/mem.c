@@ -20,14 +20,14 @@
 #include <string.h>
 
 /* -------------------------------------------------------------------------
- * Boundary-tag heap allocator
+ * Heap allocator
  *
  * Design: first-fit, with immediate coalescing on free.
  *
  * Each allocation is preceded by a heap_block header.  Blocks form a simple
  * singly-linked list from the start of the heap to the end.  There is no
- * separate footer / boundary tag — coalescing walks forward from the freed
- * block to merge consecutive free blocks.
+ * footer (boundary tag) to find the previous block by, so kfree() walks the list
+ * from the start to merge with it.
  *
  * Layout inside heap_memory:
  *

@@ -230,7 +230,7 @@ picoOS/
 │   │   ├── task.[ch]       TCB / PCB pools, thread stack initialisation
 │   │   ├── sched.[ch]      Preemptive priority round-robin scheduler
 │   │   ├── sched_asm.S     PendSV context-switch handler (M0+ and M33 asm)
-│   │   ├── mem.[ch]        First-fit boundary-tag heap allocator (64 KB)
+│   │   ├── mem.[ch]        First-fit heap allocator (64–128 KB)
 │   │   ├── sync.[ch]       Spinlock, mutex, semaphore, event flags, mqueue
 │   │   ├── syscall.[ch]    Syscall dispatch table
 │   │   ├── dev.[ch]        Device abstraction layer
@@ -259,6 +259,8 @@ picoOS/
 │   │   └── test_sync.c     Spinlock, mutex, semaphore, event flags, mqueue, lock debug
 │   ├── task/
 │   │   └── test_task.c     TIDs and the thread table (8 cases)
+│   ├── bt/
+│   │   └── test_bt.c       Names of Classic devices in a one-shot Bluetooth scan (8 cases)
 │   ├── fs/
 │   │   ├── mock_flash.c/h  RAM-backed flash mock (erase, program, XIP reads)
 │   │   └── test_fs.c       Filesystem CRUD, limits, persistence, corruption (17 cases)
@@ -321,7 +323,7 @@ picoOS links `pico_cyw43_arch_lwip_threadsafe_background`, so the CYW43 driver, 
 
 When `PICOOS_BT_ENABLE` is also on (the default for CYW43 boards), `kernel/bluetooth.c` is compiled in and `bt_init()` is called immediately after `wifi_init()`.  It hooks BTstack into the same async context that WiFi uses, so no extra thread is needed.  `bt_init()` registers the `bt` shell command and powers on the BT radio asynchronously.
 
-The `bt scan` command runs a simultaneous Classic BR/EDR inquiry (~6.4 s) and BLE active scan, then prints a table of discovered devices:
+The `bt scan` command runs a simultaneous Classic BR/EDR inquiry (~6.4 s) and BLE active scan, waits up to 8 s more if Classic devices still have to be asked for their names, then prints a table of discovered devices:
 
 ```
 Address            RSSI  Type     Class       Name

@@ -1115,7 +1115,8 @@ events are delivered from the same async-context IRQ as WiFi (see §6.5).
 bt_state_t s = bt_get_state();
 // Returns: BT_STATE_OFF, BT_STATE_IDLE, BT_STATE_SCANNING, or BT_STATE_ERROR
 
-// Start a simultaneous Classic inquiry (~6.4 s) + BLE active scan.
+// Start a simultaneous Classic inquiry (~6.4 s) + BLE active scan.  Takes up to 8 s
+// longer if Classic devices still have to be asked for their names.
 // Returns 0, or -1 if the radio is off or a scan (of either kind) is running.
 bt_scan();
 
@@ -1169,7 +1170,7 @@ for (int i = 0; i < count; i++) {
 
 ```
 bt status     — print current state (off / idle / scanning / error)
-bt scan       — run a combined Classic + BLE scan (~7 s) and print a device table
+bt scan       — run a combined Classic + BLE scan (7 to 15 s) and print a device table
 bt watch [n]  — continuous scan: print n 1-second windows (default 5), then stop
 ```
 
@@ -1218,9 +1219,12 @@ A `BT_ADDR_RANDOM` address may change over time: phones do this, so the same pho
 show up again as a new device.
 
 Up to `BT_MAX_SCAN_RESULTS` (20) devices are stored, one per address.  Repeat
-reports of a device during the scan refresh its `rssi` with the latest reading.  Classic
-scan duration is fixed at 5 × 1.28 s ≈ 6.4 s and `bt_scan_is_done()` turns true when it
-completes.  The BLE scan runs concurrently and is **not** stopped then: call
+reports of a device during the scan refresh its `rssi` with the latest reading.  The Classic
+inquiry takes 5 × 1.28 s ≈ 6.4 s.  Many devices send their name with it.  The others have
+to be asked one at a time, which the radio does only after the inquiry: about a second for
+each, or 2.6 s for one that has left.  `bt_scan_is_done()` turns true when the last name has
+come, or 8 s after the inquiry (so after about 14.5 s at most, or up to 3 s more if the scan
+before was cut short).  Allow 20 s.  The BLE scan runs concurrently and is **not** stopped then: call
 `bt_scan_stop()` once you have read the results (the `bt scan` shell command does), or
 the radio keeps receiving BLE reports until the next `bt_scan()`.
 
@@ -1453,8 +1457,8 @@ pico> reboot
 [shell] autorun: started 'sensor' PID 50 TID 4
 ```
 
-Only the first 255 bytes of `config.txt` are read, only the first `AUTORUN=` line is
-used, and the value must match the app name exactly (no trailing spaces).  See
+The first line of each key is used. Spaces around the key and the value do not matter. An
+app that does not exist is reported at boot.  See
 [application.md](application.md#launching-an-app-automatically) for details.
 
 Apps can read their own keys from `config.txt` with `vfs_open` / `vfs_read`.

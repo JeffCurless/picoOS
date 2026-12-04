@@ -69,7 +69,7 @@
 #define ST_WIFI_ROUNDS        5u
 #define ST_BT_ROUNDS          3u
 #define ST_WIFI_TIMEOUT_MS    15000u
-#define ST_BT_TIMEOUT_MS      12000u
+#define ST_BT_TIMEOUT_MS      20000u
 #define ST_READER_PRIO        6u     /* same as wifi-poll; below the shell */
 #define ST_SNAPS_PER_YIELD    32u    /* yield every N snapshots */
 #define ST_CONT_WINDOWS       10u    /* windows checked in continuous mode */

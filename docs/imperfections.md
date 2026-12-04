@@ -46,7 +46,7 @@ O(1) pick.
 
 ## 2. First-fit heap allocator
 
-**Current behavior**: `kmalloc` walks the boundary-tag free list from the
+**Current behavior**: `kmalloc` walks the block list from the
 beginning and returns the first block large enough to satisfy the request.
 Over time, small allocations fragment the low end of the heap and large
 requests fail even when total free space is sufficient. Fragmentation is
@@ -319,6 +319,51 @@ parent ends first.
 **SRAM impact**: None; the PCB has the fields already.
 
 **Difficulty**: Medium
+
+---
+
+## 14. Thread stacks share the general heap
+
+**Current behavior**: Each stack is a `kmalloc()` block of whatever size the
+thread asks for. Threads with different stack sizes that start and end leave
+holes between blocks that live longer, so a big stack can fail although enough
+memory is free in total. It makes the fragmentation of the first-fit heap (2)
+worse.
+
+**File:line**: `src/kernel/task.c` (`task_create_thread_on`, `task_free_thread`)
+
+**Better implementation**: A slab allocator for stacks: a few fixed sizes (512 B,
+2 KB, 3 KB), each with a list of free blocks. Getting and returning a stack then
+takes constant time, and stacks no longer break up the heap. Choosing how many
+blocks of each size to set aside is the hard part.
+
+**SRAM impact**: Saves holes, but a stack may be bigger than the thread asked for
+
+**Difficulty**: Medium
+
+---
+
+## 15. Mutexes and semaphores: no queue order, no priority inheritance
+
+**Current behavior**: A woken waiter has to try again. If another thread takes
+the mutex or the count first, the woken one goes back to the end of the queue.
+So waiters are not served in order, and an unlucky one can wait for ever. This is
+called *barging*. Nor does the holder of a mutex inherit the priority of a more
+important thread that waits for it, so threads of medium priority can hold both
+up (priority inversion).
+
+**File:line**: `src/kernel/sync.c` (`kmutex_lock`, `ksemaphore_wait`)
+
+**Better implementation**:
+- Hand over: `kmutex_unlock()` makes the first waiter the owner before it wakes
+  it. That is fair, but costs a context switch each time the mutex is in demand.
+- Priority inheritance: while a thread of higher priority waits, the holder runs
+  at that priority. The scheduler needs a way to move a thread to another ready
+  queue.
+
+**SRAM impact**: A few bytes per TCB and mutex
+
+**Difficulty**: Medium (hand over) / High (priority inheritance)
 
 ---
 

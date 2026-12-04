@@ -937,7 +937,7 @@ After three threads are created, the heap might look like this:
 
 `kfree(p)` steps back 16 bytes from `p` to find the header, marks it free, and **coalesces**: it merges the block with any free neighbours so that two small holes become one large one. Merging forward is easy because each header points to the next. Merging backward needs the previous block, which the header does not record, so `kfree()` walks the list from the start to find it. That makes `kfree()` slower as the heap fills up.
 
-The code comment calls this a "boundary-tag" allocator. A true boundary-tag allocator also puts a copy of the size at the *end* of each block, so the previous block can be found in one step. picoOS leaves that out to save 8 bytes per block. Adding it is a good exercise.
+A **boundary-tag allocator** also puts a copy of the size at the *end* of each block, so the previous block can be found in one step. picoOS leaves that out to save 8 bytes per block. Adding it is a good exercise.
 
 <a id="s-7-6"></a>
 ### 7.6 Fragmentation
@@ -1570,7 +1570,7 @@ The built-in commands are a table of these. Other modules add their own at start
 <a id="s-13-4"></a>
 ### 13.4 config.txt
 
-When the shell starts it reads `config.txt` from the filesystem (only its first 255 bytes). `AUTORUN=<app>` starts an app at every boot, with a PID from 50. On display builds, `BUTTONA=`, `BUTTONB=`, `BUTTONX=` and `BUTTONY=` bind each Display Pack button to an app, which starts with a PID from 200. This is how a picoOS board can run a program on its own, with no computer attached.
+When the shell starts it reads `config.txt` from the filesystem. `AUTORUN=<app>` starts an app at every boot, with a PID from 50. On display builds, `BUTTONA=`, `BUTTONB=`, `BUTTONX=` and `BUTTONY=` bind each Display Pack button to an app, which starts with a PID from 200. This is how a picoOS board can run a program on its own, with no computer attached.
 
 Apps can keep their own settings in the same file — a WiFi app might read `SSID=` and `PASSWORD=` from it. Each reader scans the file for its own keys and skips the rest. `docs/application.md` lists every key.
 

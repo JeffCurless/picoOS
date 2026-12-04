@@ -102,6 +102,17 @@ static uint32_t app_stack_size(const app_entry_t *app)
     return (app->stack_size != 0u) ? app->stack_size : (uint32_t)DEFAULT_STACK_SIZE;
 }
 
+/* find_app — the app_table[] entry with this name, or NULL. */
+static const app_entry_t *find_app(const char *name)
+{
+    for (int i = 0; i < app_table_size; i++) {
+        if (strcmp(app_table[i].name, name) == 0) {
+            return &app_table[i];
+        }
+    }
+    return NULL;
+}
+
 /* launch_app — start an app_table[] app as a process of its own, with a PID
  * from range.  Also used by every launcher.  Returns NULL and fills in *pid and
  * *tid, or returns what went wrong.  arg is the app's from then on, but still
@@ -109,12 +120,7 @@ static uint32_t app_stack_size(const app_entry_t *app)
 static const char *launch_app(const char *name, pid_range_t range, void *arg,
                               uint32_t *pid, uint32_t *tid)
 {
-    const app_entry_t *app = NULL;
-    for (int i = 0; i < app_table_size && app == NULL; i++) {
-        if (strcmp(app_table[i].name, name) == 0) {
-            app = &app_table[i];
-        }
-    }
+    const app_entry_t *app = find_app(name);
     if (app == NULL) {
         return "not found";
     }
@@ -834,6 +840,60 @@ static const shell_cmd_t builtin_cmds[] = {
 #define BUILTIN_CMD_COUNT ((int)(sizeof(builtin_cmds) / sizeof(builtin_cmds[0])))
 
 /* =========================================================================
+ * config.txt — KEY=value lines, read by the shell when it starts
+ * ========================================================================= */
+
+#define CONFIG_LINE_MAX  80u   /* a longer line is cut off */
+#define APP_NAME_MAX     32u
+
+static char *trim(char *s)
+{
+    while (*s == ' ' || *s == '\t') s++;
+    char *end = s + strlen(s);
+    while (end > s && (end[-1] == ' ' || end[-1] == '\t')) end--;
+    *end = '\0';
+    return s;
+}
+
+/* config_get — copy the value of the first "key=value" line of config.txt to
+ * buf, without the spaces and tabs around key and value.  Lines with an empty
+ * value are skipped.  Returns false if there is no such line.  The file is read
+ * again for each key, one character at a time: slow but simple, and it may
+ * have any length. */
+static bool config_get(const char *key, char *buf, size_t size)
+{
+    int fd = vfs_open("config.txt", VFS_O_RDONLY);
+    if (fd < 0) return false;
+
+    char   line[CONFIG_LINE_MAX];
+    size_t len   = 0u;
+    bool   found = false;
+    bool   more  = true;
+
+    while (more && !found) {
+        char c = '\n';                 /* the end of the file ends a line too */
+        more = vfs_read(fd, (uint8_t *)&c, 1u) == 1;
+        if (more && c != '\n' && c != '\r') {
+            if (len < sizeof(line) - 1u) line[len++] = c;
+            continue;
+        }
+        line[len] = '\0';
+        len = 0u;
+
+        char *eq = strchr(line, '=');
+        if (eq == NULL) continue;
+        *eq = '\0';
+        const char *value = trim(eq + 1);
+        if (strcmp(trim(line), key) == 0 && value[0] != '\0') {
+            snprintf(buf, size, "%s", value);
+            found = true;
+        }
+    }
+    vfs_close(fd);
+    return found;
+}
+
+/* =========================================================================
  * Button-binding — config-driven app launch from display pack buttons
  *
  * Reads config.txt at startup for BUTTONA=, BUTTONB=, BUTTONX=, BUTTONY=
@@ -843,47 +903,13 @@ static const shell_cmd_t builtin_cmds[] = {
  * ========================================================================= */
 #ifdef PICOOS_DISPLAY_ENABLE
 
-#define BTN_CFG_BUFSZ  256u
-#define BTN_NAME_MAX    16u
-
 typedef struct {
     uint8_t mask;                  /* DISP_BTN_A / B / X / Y             */
-    char    appname[BTN_NAME_MAX]; /* NUL-terminated app name to launch  */
+    char    appname[APP_NAME_MAX]; /* NUL-terminated app name to launch  */
 } btn_binding_t;
 
 static btn_binding_t btn_bindings[4];
 static int           btn_binding_count = 0;
-
-/* parse_btn_config — extract BUTTONA/B/X/Y=<appname> lines from buf. */
-static void parse_btn_config(const char *buf)
-{
-    static const struct { const char *key; size_t klen; uint8_t mask; } map[4] = {
-        { "BUTTONA=", 8u, DISP_BTN_A },
-        { "BUTTONB=", 8u, DISP_BTN_B },
-        { "BUTTONX=", 8u, DISP_BTN_X },
-        { "BUTTONY=", 8u, DISP_BTN_Y },
-    };
-    const char *p = buf;
-    while (*p) {
-        const char *eol = p;
-        while (*eol && *eol != '\n' && *eol != '\r') eol++;
-        size_t line_len = (size_t)(eol - p);
-
-        for (int i = 0; i < 4 && btn_binding_count < 4; i++) {
-            if (line_len <= map[i].klen) continue;
-            if (strncmp(p, map[i].key, map[i].klen) != 0) continue;
-            size_t vlen = line_len - map[i].klen;
-            if (vlen >= BTN_NAME_MAX) vlen = BTN_NAME_MAX - 1u;
-            btn_bindings[btn_binding_count].mask = map[i].mask;
-            memcpy(btn_bindings[btn_binding_count].appname, p + map[i].klen, vlen);
-            btn_bindings[btn_binding_count].appname[vlen] = '\0';
-            btn_binding_count++;
-            break;
-        }
-        p = eol;
-        while (*p == '\n' || *p == '\r') p++;
-    }
-}
 
 /* btn_monitor_thread — polls buttons at 100 ms; launches bound app on press. */
 static void btn_monitor_thread(void *arg)
@@ -935,19 +961,26 @@ static void btn_monitor_thread(void *arg)
     }
 }
 
-/* shell_btn_init — read config.txt, parse button bindings, spawn monitor. */
+/* shell_btn_init — read the button bindings, spawn the monitor. */
 static void shell_btn_init(void)
 {
-    int fd = vfs_open("config.txt", VFS_O_RDONLY);
-    if (fd < 0) return;   /* no config file — nothing to do */
-
-    char buf[BTN_CFG_BUFSZ];
-    int n = vfs_read(fd, (uint8_t *)buf, sizeof(buf) - 1u);
-    vfs_close(fd);
-    if (n <= 0) return;
-    buf[n] = '\0';
-
-    parse_btn_config(buf);
+    static const struct { const char *key; uint8_t mask; } map[4] = {
+        { "BUTTONA", DISP_BTN_A },
+        { "BUTTONB", DISP_BTN_B },
+        { "BUTTONX", DISP_BTN_X },
+        { "BUTTONY", DISP_BTN_Y },
+    };
+    for (int i = 0; i < 4; i++) {
+        btn_binding_t *b = &btn_bindings[btn_binding_count];
+        if (!config_get(map[i].key, b->appname, sizeof(b->appname))) continue;
+        if (find_app(b->appname) == NULL) {
+            shell_print("[shell] %s: app '%s' not found\r\n", map[i].key, b->appname);
+            continue;
+        }
+        b->mask = map[i].mask;
+        btn_binding_count++;
+        shell_print("[shell] btn %c -> %s\r\n", map[i].key[6], b->appname);
+    }
     if (btn_binding_count == 0) return;
 
     /* Ensure GPIO pull-ups are configured — display_open() sets them.
@@ -955,18 +988,6 @@ static void shell_btn_init(void)
     dev_open(DEV_DISPLAY);
     dev_ioctl(DEV_DISPLAY, IOCTL_DISP_CLEAR,  NULL);
     dev_ioctl(DEV_DISPLAY, IOCTL_DISP_FLUSH,  NULL);
-
-    static const char     *btn_names[] = { "A",         "B",         "X",         "Y"         };
-    static const uint8_t   btn_masks[] = { DISP_BTN_A,  DISP_BTN_B,  DISP_BTN_X,  DISP_BTN_Y };
-    for (int i = 0; i < btn_binding_count; i++) {
-        for (int k = 0; k < 4; k++) {
-            if (btn_bindings[i].mask == btn_masks[k]) {
-                shell_print("[shell] btn %s -> %s\r\n",
-                            btn_names[k], btn_bindings[i].appname);
-                break;
-            }
-        }
-    }
 
     pcb_t *kproc = task_get_kernel_proc();
     if (!kproc) return;
@@ -984,44 +1005,10 @@ static void shell_btn_init(void)
  * interactive prompt appears.
  * ========================================================================= */
 
-#define AUTORUN_CFG_BUFSZ  256u
-#define AUTORUN_NAME_MAX    32u
-
 static void shell_autorun_init(void)
 {
-    int fd = vfs_open("config.txt", VFS_O_RDONLY);
-    if (fd < 0) return;
-
-    char buf[AUTORUN_CFG_BUFSZ];
-    int n = vfs_read(fd, (uint8_t *)buf, sizeof(buf) - 1u);
-    vfs_close(fd);
-    if (n <= 0) return;
-    buf[n] = '\0';
-
-    static const char key[] = "AUTORUN=";
-    static const size_t klen = sizeof(key) - 1u;
-    char appname[AUTORUN_NAME_MAX];
-    appname[0] = '\0';
-
-    const char *p = buf;
-    while (*p) {
-        const char *eol = p;
-        while (*eol && *eol != '\n' && *eol != '\r') eol++;
-        size_t line_len = (size_t)(eol - p);
-
-        if (line_len > klen && strncmp(p, key, klen) == 0) {
-            size_t vlen = line_len - klen;
-            if (vlen >= AUTORUN_NAME_MAX) vlen = AUTORUN_NAME_MAX - 1u;
-            memcpy(appname, p + klen, vlen);
-            appname[vlen] = '\0';
-            break;
-        }
-
-        p = eol;
-        while (*p == '\n' || *p == '\r') p++;
-    }
-
-    if (appname[0] == '\0') return;
+    char appname[APP_NAME_MAX];
+    if (!config_get("AUTORUN", appname, sizeof(appname))) return;
 
     uint32_t    pid, tid;
     const char *err = launch_app(appname, PID_RANGE_AUTORUN, NULL, &pid, &tid);

@@ -104,6 +104,18 @@ add_test(NAME task COMMAND test_task)
 add_test(NAME task_24 COMMAND test_task_24)
 
 # ---------------------------------------------------------------------------
+# Bluetooth tests (names of Classic devices in a one-shot scan)
+#
+# test_bt.c includes bluetooth.c and has a fake BTstack and clock.
+# ---------------------------------------------------------------------------
+add_executable(test_bt bt/test_bt.c ${KERNEL_SRC}/scanbuf.c)
+target_include_directories(test_bt PRIVATE ${KERNEL_SRC}/.. ${KERNEL_SRC} ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_bt PRIVATE ${TEST_FLAGS} -fsanitize=address,undefined)
+target_compile_definitions(test_bt PRIVATE PICOOS_BT_ENABLE=1 PICOOS_WIFI_ENABLE=1)
+target_link_options(test_bt PRIVATE -fsanitize=address,undefined)
+add_test(NAME bt COMMAND test_bt)
+
+# ---------------------------------------------------------------------------
 # Filesystem tests
 #
 # Flash hardware (XIP reads, erase, program, multicore lockout) is replaced

@@ -39,7 +39,7 @@ is not installed.
 
 ## How host compilation works
 
-The kernel modules under test (`mem.c`, `sync.c`, `task.c`, `fs.c`, `vfs.c`) are compiled directly by the host `gcc` toolchain.  Hardware dependencies are handled in two ways:
+The kernel modules under test (`mem.c`, `sync.c`, `task.c`, `bluetooth.c`, `fs.c`, `vfs.c`) are compiled directly by the host `gcc` toolchain.  Hardware dependencies are handled in two ways:
 
 | Dependency | How it is satisfied |
 |---|---|
@@ -274,6 +274,26 @@ The suite is built and run twice: `test_task` with the default 32 slots, and `te
 
 ---
 
+### 6 — `test_bt` (8 tests) — names of Classic Bluetooth devices
+
+**Source**: `tests/bt/test_bt.c`  
+**Module under test**: `src/kernel/bluetooth.c`, which the test includes, so that a fake BTstack and clock can replace the stubs of `bluetooth.h`
+
+The fake radio accepts one name request at a time, like the real one. The tests send the events and move the clock.
+
+| Test | What it verifies |
+|---|---|
+| `devices_found_while_one_is_asked_get_names_too` | Each device is asked once, in turn, and gets its own name (#9) |
+| `nothing_to_ask_means_no_extra_wait` | A name in the inquiry response needs no request, and the scan ends with the inquiry |
+| `scan_waits_for_the_last_name` | The scan is not done while names are missing |
+| `scan_does_not_wait_for_ever` | It ends after `BT_NAME_WAIT_US`, and then nobody else is asked |
+| `a_device_that_does_not_answer_holds_up_nobody` | The next device is asked, and the first not again |
+| `request_left_over_from_the_last_scan` | A new scan waits its turn behind it |
+| `scan_right_after_one_that_was_cut_short` | It gets an inquiry of its own, and the end of the old one does not end it |
+| `continuous_scan_asks_one_by_one_too` | The same queue in continuous mode, until the scan stops |
+
+---
+
 ## Test file layout
 
 ```
@@ -289,6 +309,8 @@ tests/
 │   └── test_sync.c         Sync primitive tests + deadlock detection tests
 ├── task/
 │   └── test_task.c         TID and thread table tests
+├── bt/
+│   └── test_bt.c           Bluetooth name tests, with a fake BTstack
 ├── fs/
 │   ├── mock_flash.h        RAM-backed flash interface
 │   ├── mock_flash.c        malloc buffer + flash_range_erase/program implementations

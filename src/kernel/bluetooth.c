@@ -35,7 +35,8 @@ static volatile bt_state_t  g_state        = BT_STATE_OFF;
 static bt_scan_result_t     g_scan[BT_MAX_SCAN_RESULTS];
 static volatile int         g_scan_count   = 0;
 static volatile bool        g_scan_done    = false;
-static volatile bool        g_classic_done = false;
+static volatile bool        g_classic_done = false;  /* inquiry over, names may be missing */
+static uint64_t             g_classic_done_us;
 
 static btstack_packet_callback_registration_t hci_event_cb_reg;
 
@@ -62,8 +63,9 @@ static bt_scan_cb_t         g_cb;
 static void                *g_cb_ctx;
 static uint32_t             g_listen_tid;           /* 0 = no listener      */
 
-/* Name cache, continuous mode only.  Touched only by packet_handler (IRQ)
- * and by bt_scan_start() under the async context lock.  Addresses are in
+/* Name cache.  In a one-shot scan it only holds the Classic devices that
+ * still need a name.  Touched only by packet_handler (IRQ), and by threads
+ * under the async context lock.  Addresses are in
  * the same (reversed) byte order as bt_scan_result_t.addr.  When full, the
  * oldest slot is reused round-robin.  Larger than one window's list because
  * Classic devices still waiting for a name share it with BLE names. */
@@ -88,6 +90,16 @@ static uint8_t       g_name_next;
  * when the busy one completes.  g_name_busy_us lets a request whose
  * completion never arrives stop blocking the queue. */
 #define BT_NAME_REQ_TIMEOUT_US  (10u * 1000u * 1000u)
+
+/* The radio sends name requests only when no inquiry is running.  So a
+ * one-shot scan waits after its inquiry for the names still missing, but no
+ * longer than this: a device takes about a second, and one that has left
+ * BT_PAGE_TIMEOUT. */
+#define BT_NAME_WAIT_US         (8u * 1000u * 1000u)
+#define BT_PAGE_TIMEOUT         0x1000u  /* 2.56 s in slots of 0.625 ms; the
+                                          * default is twice that */
+
+#define BT_ONESHOT_INQUIRY_LEN  5u       /* 5 x 1.28 s = 6.4 s */
 
 static bool     g_name_busy;
 static uint64_t g_name_busy_us;
@@ -142,9 +154,11 @@ static bool name_request(const uint8_t raddr[BT_ADDR_LEN], uint8_t psrm,
     return true;
 }
 
-/* Ask for the next Classic name still waiting in the cache, if any. */
+/* Ask for the next Classic name still waiting in the cache, if any.  Not
+ * after the scan has stopped. */
 static void name_request_next(void)
 {
+    if (g_state != BT_STATE_SCANNING) return;
     for (int i = 0; i < BT_NAME_CACHE; i++) {
         bt_name_ent_t *e = &g_names[i];
         if (e->state == NAME_PENDING) {
@@ -152,6 +166,21 @@ static void name_request_next(void)
             return;
         }
     }
+}
+
+/* End a one-shot scan once the inquiry is over and every name has come, or
+ * BT_NAME_WAIT_US has passed.  Called in the async context or with its lock. */
+static void oneshot_check_done(void)
+{
+    if (g_cont || g_state != BT_STATE_SCANNING || !g_classic_done) return;
+
+    if (time_us_64() - g_classic_done_us < BT_NAME_WAIT_US) {
+        for (int i = 0; i < BT_NAME_CACHE; i++) {
+            if (g_names[i].state == NAME_PENDING) return;
+        }
+    }
+    g_state     = BT_STATE_IDLE;
+    g_scan_done = true;
 }
 
 /* Where packet_handler writes: the one-shot buffer, or the fill list. */
@@ -439,13 +468,13 @@ static void packet_handler(uint8_t pkt_type, uint16_t channel,
         uint16_t clk  =
             gap_event_inquiry_result_get_clock_offset(packet) | 0x8000u;
 
-        /* Continuous mode asks for each name once per session and fills it
-         * in from the cache in later windows.  A device whose request has
-         * not been sent yet stays NAME_PENDING with fresh paging info. */
+        /* A device whose request has not been sent yet stays NAME_PENDING
+         * with fresh paging info.  Continuous mode asks for each name once
+         * per session and fills it in from the cache in later windows. */
         bool ask = !eir_name;
-        if (g_tgt_cont && eir_name) {
-            name_store(items[idx].addr, items[idx].name);
-        } else if (g_tgt_cont) {
+        if (eir_name) {
+            if (g_tgt_cont) name_store(items[idx].addr, items[idx].name);
+        } else {
             bt_name_ent_t *n = name_find(items[idx].addr);
             if (n == NULL) n = name_add(items[idx].addr);
             if (n->state == NAME_KNOWN) {
@@ -474,41 +503,42 @@ static void packet_handler(uint8_t pkt_type, uint16_t channel,
             : NULL;
         g_name_busy = false;
 
-        if (g_tgt_cont) {
-            /* Record the answer even if the device has rotated out of the
-             * fill list.  A failure is cached as an empty name, so a device
-             * that never answers is not paged again every inquiry. */
-            uint8_t raddr[BT_ADDR_LEN];
-            reverse_bd_addr(addr, raddr);
-            bt_name_ent_t *n = name_find(raddr);
-            if (n != NULL) {
-                n->name[0] = '\0';
-                if (name) {
-                    strncpy(n->name, (const char *)name, BT_NAME_LEN - 1);
-                    n->name[BT_NAME_LEN - 1] = '\0';
-                }
-                n->state = NAME_KNOWN;
+        /* Record the answer even if the device has rotated out of the
+         * fill list.  A failure is cached as an empty name, so a device
+         * that never answers is not paged again every inquiry. */
+        uint8_t raddr[BT_ADDR_LEN];
+        reverse_bd_addr(addr, raddr);
+        bt_name_ent_t *n = name_find(raddr);
+        if (n != NULL) {
+            n->name[0] = '\0';
+            if (name) {
+                strncpy(n->name, (const char *)name, BT_NAME_LEN - 1);
+                n->name[BT_NAME_LEN - 1] = '\0';
             }
-            name_request_next();
+            n->state = NAME_KNOWN;
         }
 
         int idx = find_slot_by_addr(addr);
-        if (idx < 0) return;
-        if (name && items[idx].name[0] == '\0')
+        if (idx >= 0 && name && items[idx].name[0] == '\0')
             set_name(&items[idx], name, strnlen((const char *)name, BT_NAME_LEN - 1));
+
+        name_request_next();
+        oneshot_check_done();
         return;
     }
 
     /* Classic inquiry complete.  Continuous mode: bt_scan_poll() starts the
-     * next inquiry.  One-shot: signal done.  The one-shot BLE scan is
+     * next inquiry.  One-shot: done, unless names are still missing; then
+     * the last one or bt_scan_poll() ends it.  The one-shot BLE scan is
      * stopped by bt_scan_stop() after the results are read, so the HCI
      * disable command doesn't race with the next gap_inquiry_start() call. */
     if (event == GAP_EVENT_INQUIRY_COMPLETE) {
+        bool ours = g_inq_active;   /* or the one a stopped scan left behind */
         g_inq_active = false;
-        if (g_cont) return;
-        g_classic_done = true;
-        g_scan_done = true;
-        if (g_state == BT_STATE_SCANNING) g_state = BT_STATE_IDLE;
+        if (g_cont || !ours || g_state != BT_STATE_SCANNING) return;
+        g_classic_done_us = time_us_64();
+        g_classic_done    = true;
+        oneshot_check_done();
         return;
     }
 
@@ -591,11 +621,14 @@ int bt_scan(void)
     g_scan_count   = 0;
     g_scan_done    = false;
     g_classic_done = false;
+    memset(g_names, 0, sizeof(g_names));
+    g_name_next    = 0u;
     g_name_busy    = false;
     g_state        = BT_STATE_SCANNING;
 
-    /* Classic inquiry: 5 × 1.28 s ≈ 6.4 s window. */
-    g_inq_active = (gap_inquiry_start(5) == 0);
+    /* Refused while the inquiry of a scan that was just stopped is still
+     * being cancelled; bt_scan_poll() then tries again. */
+    g_inq_active = (gap_inquiry_start(BT_ONESHOT_INQUIRY_LEN) == 0);
     /* BLE active scan, so devices that put their name only in the scan
      * response get one: interval 48 slots (30 ms), window 30 (18.75 ms). */
     gap_set_scan_parameters(1, 48, 30);
@@ -781,7 +814,18 @@ int bt_scan_wait(const bt_scan_list_t **list)
 
 void bt_scan_poll(void)
 {
-    if (!g_cont) return;
+    if (!g_cont) {
+        if (g_state == BT_STATE_SCANNING) {
+            wifi_lwip_begin();
+            if (!g_cont && g_state == BT_STATE_SCANNING &&
+                !g_inq_active && !g_classic_done) {
+                g_inq_active = (gap_inquiry_start(BT_ONESHOT_INQUIRY_LEN) == 0);
+            }
+            oneshot_check_done();
+            wifi_lwip_end();
+        }
+        return;
+    }
 
     bool published = false;
     kmutex_lock(&g_cont_lock);
@@ -902,12 +946,12 @@ static int cmd_bt(int argc, char **argv)
             shell_print("Bluetooth not ready\r\n");
             return -1;
         }
-        shell_print("Scanning (~7 s)...\r\n");
+        shell_print("Scanning (7 to 15 s)...\r\n");
         if (bt_scan() != 0) {
             shell_print("Scan failed\r\n");
             return -1;
         }
-        for (int t = 0; !g_scan_done && t < 120; t++)
+        for (int t = 0; !g_scan_done && t < 200; t++)
             sys_sleep(100);
         bool done = g_scan_done;
         bt_scan_stop();
@@ -1014,6 +1058,7 @@ void bt_init(void)
      * Device ID record with no remote name request.  Must precede power on:
      * the mode is written during HCI init. */
     hci_set_inquiry_mode(INQUIRY_MODE_RSSI_AND_EIR);
+    gap_set_page_timeout(BT_PAGE_TIMEOUT);
     hci_power_control(HCI_POWER_ON);
 
     shell_register_cmd(&bt_cmd);
