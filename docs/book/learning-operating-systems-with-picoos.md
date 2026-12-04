@@ -613,7 +613,7 @@ Every thread is in exactly one state:
 
 | State | Meaning |
 | --- | --- |
-| NEW | being created: its slot is claimed but its first stack frame is not built yet; it becomes READY before `task_create_thread()` returns |
+| NEW | not a thread yet: the state of a free slot. `task_create_thread()` builds the first stack frame in private, then claims the slot, fills it in and queues the thread in one step under the scheduler lock. So other threads only ever see it READY. Until v0.6.5 the slot was visible first, and a kill at that moment freed a thread that was still being built |
 | READY | could run; waiting in a ready queue for a core |
 | RUNNING | on a core right now; at most two threads at once |
 | BLOCKED | waiting for a lock, semaphore, event or message |
@@ -1216,9 +1216,13 @@ Each message is copied in and copied out with `memcpy`, while the queue's spinlo
 The demo apps in `src/apps/demo.c` are the smallest complete example:
 
 ```c
+void demo_ipc_init(void) {                   /* main() calls this once, at boot */
+    ksemaphore_init(&producer_sem, 0);
+    mqueue_init(&producer_queue, sizeof(demo_message_t));
+}
+
 void demo_producer(void *arg) {
     CURRENT_TCB->affinity = THREAD_AFFINITY_C0;
-    demo_ipc_init();                         /* create the queue + semaphore */
     for (uint32_t n = 0;; n++) {
         sys_sleep(500);
         demo_message_t msg = { .value = n };
@@ -1229,7 +1233,6 @@ void demo_producer(void *arg) {
 
 void demo_consumer(void *arg) {
     CURRENT_TCB->affinity = THREAD_AFFINITY_C1;
-    while (!demo_ipc_ready) sys_sleep(1);    /* wait for the producer */
     for (;;) {
         ksemaphore_wait(&producer_sem);
         demo_message_t msg;
@@ -1243,8 +1246,8 @@ The producer runs on core 0 and the consumer on core 1, so every message really 
 Read it critically — it has three teaching points:
 
 1. **The semaphore is redundant.** `mqueue_recv()` already blocks when the queue is empty. The demo uses both so you can see both primitives in action.
-2. **Who creates the queue?** The producer initialises it. The consumer polls a flag every millisecond until that has happened. Start the consumer alone and it polls forever. Kernel services usually solve this by creating their queues at boot, before any client exists.
-3. **Run the producer twice** and the second copy re-initialises a queue the consumer is already blocked on. Its waiter list is wiped, and the consumer is never woken. Try it.
+2. **Who creates the queue?** `main()` does, at boot, before any thread exists. So the two apps can start in any order. Kernel services usually create their queues this way too.
+3. **Why not let the producer create it?** An earlier version did. Run the producer twice, and the second copy re-initialised a queue that the consumer was already blocked on. That wiped the waiter list, and the consumer was never woken. An object that threads wait on must be initialised exactly once.
 
 <a id="s-9-3"></a>
 ### 9.3 Client and server
@@ -1255,7 +1258,7 @@ Message queues lead naturally to a **client–server** design. A service thread 
 ### 9.4 Try this
 
 - `pico> run consumer` first, then `pico> run producer`. Watch the core numbers in the output.
-- `pico> run producer` twice. What does the consumer do?
+- `pico> run producer` twice. What does the consumer print? Then add a call to `demo_ipc_init()` at the start of `demo_producer()`, kill the producer and run it again. What does the consumer do now?
 - Change the producer's sleep to 0 and the consumer's to 1000 ms. How far ahead does the producer get before it blocks?
 
 <a id="s-9-5"></a>
@@ -1626,14 +1629,14 @@ void ticker(void *arg) {
 
     mqueue_init(&q, sizeof(uint64_t));          /* before the worker exists */
     pcb_t *proc = task_find_process((uint32_t)sys_getpid());
-    tcb_t *w = proc ? task_create_thread(proc, "ticker-w", ticker_worker,
-                                         NULL, 4u, DEFAULT_STACK_SIZE)
+    tcb_t *w = proc ? task_create_thread_on(proc, "ticker-w", ticker_worker,
+                                            NULL, 4u, DEFAULT_STACK_SIZE,
+                                            THREAD_AFFINITY_C1)  /* core 1 */
                     : NULL;
     if (w == NULL) {
         shell_print("[ticker] could not create worker\r\n");
         return;                                 /* never wait on nobody */
     }
-    w->affinity = THREAD_AFFINITY_C1;           /* worker on core 1 */
 
     for (int i = 0; i < 10; i++) {
         uint64_t t;
@@ -1893,7 +1896,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 **A**
 
-- affinity — [4.1](#s-4-1), [5.3](#s-5-3), [6.3](#s-6-3), [8.13](#s-8-13), [9.2](#s-9-2), [12.5](#s-12-5), [14.2](#s-14-2)
+- affinity — [4.1](#s-4-1), [5.3](#s-5-3), [6.3](#s-6-3), [8.13](#s-8-13), [9.2](#s-9-2), [12.5](#s-12-5)
 - applications, writing — [14](#ch-14), [14.1](#s-14-1), [14.2](#s-14-2), [14.3](#s-14-3), [14.4](#s-14-4), [14.5](#s-14-5)
 - `app_table[]` — [5.2](#s-5-2), [7.10](#s-7-10), [14.1](#s-14-1), [14.3](#s-14-3), [A.2](#s-a-2)
 - `arch.h` — [14.1](#s-14-1)
@@ -1985,7 +1988,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 - kernel process (PID 1) — [3.2](#s-3-2), [4.2](#s-4-2), [15.1](#s-15-1)
 - `kfree()` — [7.5](#s-7-5), [7.8](#s-7-8), [8.9](#s-8-9), [14.1](#s-14-1), [14.2](#s-14-2), [16.2](#s-16-2), [A.3](#s-a-3)
-- `kill`, `killproc` — [4.2](#s-4-2), [4.5](#s-4-5), [4.6](#s-4-6), [4.7](#s-4-7), [5.7](#s-5-7), [7.9](#s-7-9), [8.5](#s-8-5), [8.12](#s-8-12), [10.5](#s-10-5), [13.3](#s-13-3), [16.2](#s-16-2)
+- `kill`, `killproc` — [4.2](#s-4-2), [4.5](#s-4-5), [4.6](#s-4-6), [4.7](#s-4-7), [5.7](#s-5-7), [7.9](#s-7-9), [8.5](#s-8-5), [8.12](#s-8-12), [9.4](#s-9-4), [10.5](#s-10-5), [13.3](#s-13-3), [16.2](#s-16-2)
 - `kmalloc()` — [P.4](#s-p-4), [3.2](#s-3-2), [7.3](#s-7-3), [7.5](#s-7-5), [7.8](#s-7-8), [8.9](#s-8-9), [14.1](#s-14-1), [14.5](#s-14-5), [A.3](#s-a-3)
 - `kmutex_t`, `kmutex_lock()` — [8.5](#s-8-5), [8.12](#s-8-12), [8.13](#s-8-13), [8.14](#s-8-14), [10.4](#s-10-4), [12.6](#s-12-6), [15.4](#s-15-4), [16.2](#s-16-2), [A.3](#s-a-3)
 

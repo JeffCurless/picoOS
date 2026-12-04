@@ -12,7 +12,7 @@ entries are both, and say so.
 ## How this list works
 
 - **Numbers are permanent.** An issue keeps its number for life, and a number
-  is never reused. New issues take the next free number (**#55**).
+  is never reused. New issues take the next free number (**#56**).
 - **Severity:** *medium* means a user can hit it and it loses work or
   resources; *low* means narrow, cosmetic, or only reachable in unusual
   setups.
@@ -26,14 +26,11 @@ entries are both, and say so.
 | # | Severity | Area | Issue |
 |---|---|---|---|
 | 9 | Medium | bluetooth | One-shot `bt scan` drops Classic name requests |
-| 10 | Medium | apps | Re-running `producer` strands a waiting `consumer` |
 | 13 | Medium | sync | L2 ignored waiter-pool failure, L3 same-stripe nesting deadlock, L4 `spinlock_init` panic |
 | 45 | Medium | console | USB stops while a thread that is printing is starved by busy ones |
-| 27 | Low–medium | kernel | A kill can hit an unrelated thread that reused a freed slot |
 | 51 | Low | RAM | `mem_report.py` overstates free SRAM by 8 KB; smaller RAM savings left |
 | 52 | Low | wifi | DHCP server gives away an address in use, and offers a declined one again |
 | 53 | Low | wifi | WiFi console: unfinished input passes to the next computer; a reset board is not noticed |
-| 16 | Low | devices | `/dev/gpio` ioctls do not check the pin or the argument |
 | 19 | Low | apps | Two `pi` runs at once share the same static state |
 | 20 | Low | sync | L5 no owner check in `kmutex_unlock`, L6 queue copy with IRQs off, L8 unused functions |
 | 22 | Low | kernel | Panic paths call `tud_task()` directly |
@@ -42,7 +39,6 @@ entries are both, and say so.
 | 28 | Low | kernel | `sched_next_thread` returns a stale thread when nothing is ready |
 | 29 | Low | kernel | The first thread on each core is never reaped if it returns |
 | 30 | Low | syscalls | `SYS_EXIT` / `thread_exit` disagree; `SYS_EXIT` walks threads unlocked; `SYS_PS` uses bare `\n` |
-| 32 | Low | devices | `/dev/gpio` never initialises the pin and can drive reserved pins |
 | 33 | Low | sync | Mutex/semaphore barging; no priority inheritance (teaching point) |
 | 34 | Low | shell | `run <app> <arg>` leaks the argument; misleading "pool full" |
 | 35 | Low | docs | Stale comments and docs (thread count, "boundary-tag" heap) |
@@ -68,18 +64,6 @@ those Classic devices show no name.
 
 **Fix idea:** call `name_request_next()` on name completion in one-shot mode
 too, or queue the pending addresses for the one-shot scan.
-
-### #10 — Re-running `producer` strands a waiting `consumer`
-
-**Where:** `demo_producer()` / `demo_ipc_init()` in `src/apps/demo.c`.
-
-`demo_producer()` calls `demo_ipc_init()` every time it starts, and that calls
-`mqueue_init()` on the shared queue. If a `consumer` is already blocked in
-`mqueue_recv()`, re-initialising the queue clears its waiter list. The
-consumer stays BLOCKED forever, and the new producer's messages never wake it.
-
-**Fix idea:** initialise the queue once (a flag checked under a lock, or at
-first use by either side), never while someone may be waiting on it.
 
 ### #13 — Locking findings L2, L3, L4
 
@@ -117,19 +101,6 @@ ended in 1 of 4 rounds on 0.6.1 and in 1 of 29 on 0.6.2.
 (priority ceiling). That needs a scheduler call that moves a thread between ready
 queues under `sched_lock`. A thread printing to a host that does not read spins
 for up to 0.5 s, and would do so at the raised priority.
-
-### #27 — A kill can hit an unrelated thread that reused a freed slot (low–medium)
-
-**Where:** `task_kill_process()` (`src/kernel/task.c`), `cmd_kill` /
-`cmd_killproc` (`src/shell/shell.c`), `SYS_KILL` (`src/kernel/syscall.c`).
-
-`task_kill_process()` copies the process's thread pointers under `task_lock`,
-releases the lock, then kills each one. If a thread exits in between and a new
-thread is created in the same TCB slot, the new, unrelated thread is killed.
-The shell's `kill`/`killproc` and `SYS_KILL` have the same find-then-kill gap.
-
-**Fix idea:** snapshot `(pointer, tid)` pairs and have the kill check the TID
-under the lock before acting.
 
 ### #51 — `mem_report.py` overstates free SRAM; smaller RAM savings left
 
@@ -182,20 +153,6 @@ Reproduced on the PC:
   until something is typed, because it does not use TCP keepalive.
 - No test sends data over the WiFi console. `test_access_point` only starts and
   stops it.
-
-### #16 / #32 — `/dev/gpio` checks nothing and initialises nothing
-
-**Where:** `gpio_ioctl()` in `src/kernel/dev.c`.
-
-- No range check on the pin number (`val & 0xFF`), and no NULL check on `arg`
-  for any of the three ioctls.
-- The pin is never `gpio_init()`ed, so its function is not set to SIO and
-  `gpio_put()` may have no effect.
-- Apps can drive pins the system owns: the Display Pack SPI, backlight and
-  buttons, and the CYW43 radio pins on W boards.
-
-**Fix idea:** check `arg`, refuse pins outside the board's range and a
-reserved-pin mask, and `gpio_init()` the pin on first use.
 
 ### #19 — Two `pi` runs at once share the same static state
 
@@ -378,7 +335,12 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
-| 54 | Smaller faults in the Python tools; nothing stopped a firmware too big for its 1 MB of flash | 0.6.4 | |
+| 55 | A kill could free a thread that was still being created, which then ran in freed memory | 0.6.5 | |
+| 32 | `/dev/gpio` never initialised the pin, and could drive pins of the display, the LED and the radio | 0.6.5 | |
+| 27 | A kill could hit an unrelated thread or process that had reused the slot | 0.6.5 | |
+| 16 | `/dev/gpio` ioctls did not check the pin or the argument | 0.6.5 | |
+| 10 | Running `producer` again stranded a waiting `consumer` | 0.6.5 | |
+| 54 | Smaller faults in the Python tools; nothing stopped a firmware too big for its 1 MB of flash | 0.6.4 | a599aba |
 | 50 | `console.py --upload` could run the file as shell commands or store it altered, and reported success | 0.6.3 | d3e133c |
 | 49 | A one-shot scan while connected left the WiFi state "down" | 0.6.3 | d3e133c |
 | 48 | The WiFi console could not start again for 2 minutes after it turned a computer away | 0.6.3 | d3e133c |

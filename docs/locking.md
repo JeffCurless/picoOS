@@ -58,7 +58,7 @@ There are three ways a `spinlock_t` gets its `hw` pointer:
 
 Every kernel path uses the IRQ variant. That matters because PendSV (the context switch) is an interrupt: with IRQs off, the current thread cannot be switched out while it holds a hardware lock, so the other core never waits on a lock whose owner is asleep.
 
-Lock order, from `sched.c:90`: a primitive's stripe first, then `event_pool_lock`, then `sched_lock`, then `heap_lock`. No path takes them in reverse. `task_lock` (TCB/PCB pools, `next_tid`, PID ranges) nests inside `sched_lock`, because `task_free_thread()` runs from `sched_next_thread()` and `sched_unblock()`, and it is a leaf: `task.c` calls `kmalloc`, `kfree` and `sched_add_thread()` only outside it.
+Lock order, from `sched.c:90`: a primitive's stripe first, then `event_pool_lock`, then `sched_lock`, then `heap_lock`. No path takes them in reverse. `task_lock` (TCB/PCB pools, `next_tid`, PID ranges) nests inside `sched_lock`, because `task_free_thread()` runs from `sched_next_thread()` and `sched_unblock()`, and it is a leaf: `task.c` calls `kmalloc` and `kfree` only outside it. `task_create_thread_on()` takes `sched_lock` and then `task_lock`, so that a new thread becomes visible and ready to run in one step (about 4 µs on RP2040) and a kill never finds it half made.
 
 ## Blocking primitives
 

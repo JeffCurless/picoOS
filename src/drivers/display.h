@@ -34,6 +34,19 @@
 #include <stdint.h>
 
 /* -------------------------------------------------------------------------
+ * Hardware pin definitions
+ * ------------------------------------------------------------------------- */
+#define DISP_PIN_BTN_A 12u
+#define DISP_PIN_BTN_B 13u
+#define DISP_PIN_BTN_X 14u
+#define DISP_PIN_BTN_Y 15u
+#define DISP_PIN_DC   16u
+#define DISP_PIN_CS   17u
+#define DISP_PIN_SCK  18u
+#define DISP_PIN_MOSI 19u
+#define DISP_PIN_BL   20u
+
+/* -------------------------------------------------------------------------
  * Panel geometry — set by the PICOOS_DISPLAY_PACK2 compile flag.
  * Display Pack  : ST7789  240×135 (physical panel 320×240, viewport offset 40/53)
  * Display Pack 2: ST7789V 320×240 (full panel, no viewport offset)

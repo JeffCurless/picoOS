@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------------------
 set(PICOOS_VERSION_MAJOR 0)
 set(PICOOS_VERSION_MINOR 6)
-set(PICOOS_VERSION_EDIT  4)
+set(PICOOS_VERSION_EDIT  5)
 
 message(STATUS "picoOS version        : ${PICOOS_VERSION_MAJOR}.${PICOOS_VERSION_MINOR}.${PICOOS_VERSION_EDIT}")
 
@@ -470,6 +470,10 @@ endif()
 
 if(PICOOS_DISPLAY_PACK2)
     target_compile_definitions(picoos PRIVATE PICOOS_DISPLAY_PACK2=1)
+endif()
+
+if(PICOOS_INCLUDE_DEMO_APPS)
+    target_compile_definitions(picoos PRIVATE PICOOS_DEMO_APPS=1)
 endif()
 
 if(PICOOS_DISPLAY_SHELL)

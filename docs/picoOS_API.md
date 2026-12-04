@@ -182,6 +182,18 @@ Allocates a TCB and a stack from the kernel heap. Returns `NULL` if the thread p
 (`MAX_THREADS = 32`) or heap is exhausted, or if `proc` has been killed. The new thread enters `THREAD_READY` and the
 scheduler will pick it up.
 
+```c
+tcb_t *task_create_thread_on(pcb_t *proc, const char *name, void (*entry)(void *), void *arg,
+                              uint8_t priority, uint32_t stack_size, int8_t affinity);
+```
+
+The same, but the thread only ever runs on the core(s) in `affinity`
+(`THREAD_AFFINITY_C0`, `_C1` or `_ANY`), from its first instruction.
+
+The new thread may run, and even exit, before either call returns. Its TCB can then
+belong to another thread. Use the pointer only to check for `NULL`, unless you know
+that the thread is still there.
+
 To spawn via the syscall interface (e.g., from inside a running thread):
 
 ```c
@@ -216,8 +228,9 @@ poll thread) use it to create threads without needing a PCB pointer passed in.
 
 Priority `0` is highest; `7` is lowest. Default for apps is `4`.
 
-**Thread affinity** controls which core may schedule a thread.  Set it on the
-TCB before or immediately after the thread starts:
+**Thread affinity** controls which core may schedule a thread.  Choose it when you
+create the thread, with `task_create_thread_on()`.  A thread can also change its own,
+which takes effect at its next switch:
 
 ```c
 // Pin to Core 0 (USB, shell, filesystem-heavy work)
@@ -248,6 +261,10 @@ THREAD_NEW → THREAD_READY → THREAD_RUNNING → THREAD_BLOCKED
                                            → THREAD_ZOMBIE
 ```
 
+`THREAD_NEW` is the state of a free TCB. A thread is filled in and put on its ready
+queue in one step under the scheduler lock, so it is `THREAD_READY` as soon as any
+other thread, or a kill, can find it.
+
 ### 3.6 Killing Threads and Processes
 
 ```c
@@ -255,12 +272,18 @@ THREAD_NEW → THREAD_READY → THREAD_RUNNING → THREAD_BLOCKED
 // Returns -1 if not found or owned by a kernel-range process (PIDs 1–9).
 syscall_dispatch(SYS_KILL, tid, 0, 0, 0);
 
-// Same, from kernel code that already has the TCB
-void task_kill_thread(tcb_t *t);
+// Same from kernel code, without the check for kernel-range processes.
+// Returns false if there is no such thread.
+bool task_kill_thread(uint32_t tid);
 
-// Kill all threads in a process; the PCB is freed with its last thread
-task_kill_process(pcb_t *proc);
+// Kill all threads in a process; the PCB is freed with its last thread.
+// Returns false if there is no such process.
+bool task_kill_process(uint32_t pid);
 ```
+
+They take a TID or PID, not a pointer. A TCB or PCB is reused as soon as its
+thread or process is gone, so a pointer could come to mean another one. TIDs are
+never reused, and the kill checks the TID under the scheduler lock.
 
 A killed thread is freed only once nothing can still be using it:
 
@@ -566,7 +589,23 @@ dev_ioctl(DEV_GPIO, IOCTL_GPIO_GET_VAL, &w);
 | `IOCTL_GPIO_SET_VAL` (0x0201) | `pin \| (val << 16)` — val: 1=high, 0=low | Set GPIO output level |
 | `IOCTL_GPIO_GET_VAL` (0x0202) | `pin` in; 0 or 1 out | Read GPIO pin level |
 
-The pins must already be set up as GPIO (the driver does not call `gpio_init`).
+A pin needs no set-up. If nothing has used it since reset, the first ioctl makes it
+a GPIO input with its output value low. To start an output high, set the value before
+the direction.
+
+Each ioctl returns 0, or -1 if:
+
+- the argument is `NULL`, or the chip has no such pin;
+- it would **change** a pin that a peripheral uses (PWM, SPI, I2C and so on);
+- it would **change** a pin that belongs to the system on this build:
+
+| Pins | On |
+|------|----|
+| 12–20 (buttons, SPI, backlight) | display builds |
+| 6, 7, 8 (RGB LED) | builds with the LED driver |
+| 23, 24, 25, 29 (radio) | W boards |
+
+Reading any pin is allowed, so an app can read a Display Pack button.
 `vfs_read`/`vfs_write` on `/dev/gpio` are not implemented yet.
 
 ### 6.3 Display (requires `PICOOS_DISPLAY_ENABLE`)

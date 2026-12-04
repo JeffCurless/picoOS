@@ -45,24 +45,21 @@ static ksemaphore_t producer_sem;
 /* Message queue: producer sends here, consumer reads here. */
 static mqueue_t producer_queue;
 
-/* Flag polled by demo_consumer before it calls ksemaphore_wait().  With SMP,
- * the producer and consumer can start on different cores simultaneously; the
- * consumer must not touch the semaphore or queue until the producer has
- * finished initialising them. */
-static volatile bool demo_ipc_ready = false;
-
 /* =========================================================================
  * demo_ipc_init — initialises the shared IPC objects.
  *
- * Called once by demo_producer before it enters its loop.  Sets
- * demo_ipc_ready so the consumer (potentially running on Core 1) knows
- * it is safe to call ksemaphore_wait().
+ * main() calls this once at boot, before any thread runs.  So the apps can be
+ * started in any order, on either core, and more than once.  An app must not
+ * do it itself: initialising a queue that a thread waits on wipes the list of
+ * waiters, and that thread is never woken (#10).
+ *
+ * The queue outlives the apps.  Messages that were not read stay in it, and a
+ * new consumer gets them first.
  * ========================================================================= */
-static void demo_ipc_init(void)
+void demo_ipc_init(void)
 {
     ksemaphore_init(&producer_sem, 0);
     mqueue_init(&producer_queue, sizeof(demo_message_t));
-    demo_ipc_ready = true;
 }
 
 /* =========================================================================
@@ -78,8 +75,6 @@ void demo_producer(void *arg)
 
     CURRENT_TCB->affinity = THREAD_AFFINITY_C0;
     shell_print("[producer] core %u: starting\r\n", (unsigned)sys_getcore());
-
-    demo_ipc_init();
 
     uint32_t counter = 0u;
 
@@ -110,13 +105,6 @@ void demo_consumer(void *arg)
 
     CURRENT_TCB->affinity = THREAD_AFFINITY_C1;
     shell_print("[consumer] core %u: starting\r\n", (unsigned)sys_getcore());
-
-    /* Wait for the producer to initialise the shared IPC objects.  With SMP
-     * both threads can start simultaneously; accessing an uninitialised
-     * semaphore or queue would corrupt the kernel state. */
-    while (!demo_ipc_ready) {
-        sys_sleep(1);
-    }
 
     for (;;) {
         ksemaphore_wait(&producer_sem);   /* block until item available */

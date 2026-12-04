@@ -299,8 +299,10 @@ int32_t syscall_dispatch(uint32_t num,
         if (t == NULL || PID_IS_KERNEL(t->pid)) {
             return -1;   /* kernel-range threads are protected */
         }
-        bool self = (t == (tcb_t *)CURRENT_TCB);
-        task_kill_thread(t);
+        bool self = (tid == CURRENT_TCB->tid);
+        if (!task_kill_thread(tid)) {
+            return -1;   /* it exited just now */
+        }
         if (self) {
             sched_yield();   /* does not return, unless we hold a kmutex:
                               * then we die at its kmutex_unlock() */

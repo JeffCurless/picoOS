@@ -221,11 +221,11 @@ void mqueue_recv_dbg(mqueue_t *q, void *msg_out, const char *file, int line);
 #endif /* PICOOS_LOCK_DEBUG */
 
 /* -------------------------------------------------------------------------
- * sync_kill — one attempt at killing thread t (task_kill_thread() repeats
+ * sync_kill — one attempt at killing thread tid, whose TCB is t (task_kill_thread() repeats
  * it on KILL_RETRY and frees t on KILL_FREE).  A thread blocked on a
  * primitive is unlinked from its waiter list here, under that list's lock,
  * so it is freed at once even if the primitive is never signalled again.
  * ------------------------------------------------------------------------- */
-kill_result_t sync_kill(tcb_t *t);
+kill_result_t sync_kill(tcb_t *t, uint32_t tid);
 
 #endif /* KERNEL_SYNC_H */

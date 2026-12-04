@@ -90,7 +90,7 @@ typedef enum {
  * ------------------------------------------------------------------------- */
 
 typedef enum {
-    THREAD_NEW,
+    THREAD_NEW,       /* a free TCB; a thread is READY once others can see it */
     THREAD_READY,
     THREAD_RUNNING,
     THREAD_BLOCKED,
@@ -240,6 +240,23 @@ tcb_t   *task_create_thread(pcb_t      *proc,
                              uint8_t     priority,
                              uint32_t    stack_size);
 
+/*
+ * task_create_thread_on — the same, for a thread that may only run on the
+ *                         core(s) in affinity (THREAD_AFFINITY_*) from its
+ *                         first instruction.
+ *
+ * Use it instead of setting affinity through the pointer that
+ * task_create_thread() returns.  By then the thread may have started on the
+ * other core, or have exited and left its TCB to another thread.
+ */
+tcb_t   *task_create_thread_on(pcb_t      *proc,
+                                const char *name,
+                                void      (*entry)(void *),
+                                void       *arg,
+                                uint8_t     priority,
+                                uint32_t    stack_size,
+                                int8_t      affinity);
+
 pcb_t   *task_create_process(const char *name, uint32_t pid);
 
 /*
@@ -267,24 +284,36 @@ void     task_free_thread(tcb_t *t);
 void     task_free_process(pcb_t *p);
 
 /*
- * task_kill_thread — kill one thread.  When and how it is freed depends on
+ * task_thread_state — the state of thread tid, if TCB slot t still holds it.
+ *                     Returns false if that thread is gone, even if the slot
+ *                     is already used by another one.  sched_kill() uses it;
+ *                     it takes task_lock, so sched_lock may be held.
+ */
+bool     task_thread_state(const tcb_t *t, uint32_t tid, thread_state_t *state);
+
+/*
+ * task_kill_thread — kill the thread with this TID.  Returns false if there
+ *                    is none.  It takes a TID and not a pointer because a
+ *                    TCB is reused as soon as its thread is gone: a pointer
+ *                    could come to mean another thread (#27).
+ *                    When and how it is freed depends on
  *                    where it is (see sched_kill()):
  *                      READY / SLEEPING           freed now
- *                      BLOCKED                    freed when its primitive
- *                                                 wakes it (sched_unblock)
+ *                      BLOCKED                    freed now, off its waiter list
  *                      running on the other core  freed when it switches out
  *                      the caller itself          freed at the next yield;
  *                                                 the caller must yield
  */
-void     task_kill_thread(tcb_t *t);
+bool     task_kill_thread(uint32_t tid);
 
 /*
- * task_kill_process — kill every thread owned by proc (task_kill_thread)
- *                     and mark it not alive.  The PCB is freed with its last
- *                     thread.  If the calling thread belongs to proc
- *                     (self-kill), it must yield afterwards.
+ * task_kill_process — kill every thread of the process with this PID and
+ *                     mark it not alive.  Returns false if there is none.
+ *                     The PCB is freed with its last thread.  If the calling
+ *                     thread belongs to it (self-kill), it must yield
+ *                     afterwards.
  */
-void     task_kill_process(pcb_t *p);
+bool     task_kill_process(uint32_t pid);
 
 /*
  * task_stack_used — high-water mark of t's stack in bytes: the deepest the

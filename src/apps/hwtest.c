@@ -34,6 +34,9 @@
  *   run hwtest fs-longname     self-checking: an over-long file name is refused (#7)
  *   run hwtest fs-fds          self-checking: readers during a write, deleted-file fds (#31, #8)
  *   run hwtest kill-blocked    self-checking: a killed waiter is freed at once (#5)
+ *   run hwtest kill-reuse      self-checking: a kill never hits another thread (#27)
+ *   run hwtest kill-new        self-checking: a kill of a thread being created (#55)
+ *   run hwtest gpio            self-checking: what /dev/gpio allows and refuses (#16, #32)
  *   run hwtest wake            self-checking: a woken thread preempts lower ones at once (#41)
  *   run hwtest current         self-checking: CURRENT_TCB while changing core (#42)
  *   run hwtest flash-wake      self-checking: core 1 runs again before a woken thread (#43)
@@ -90,6 +93,17 @@ static bool wait_flag(volatile bool *flag, uint32_t ms)
 static bool thread_gone(uint32_t tid)
 {
     return task_find_thread(tid) == NULL;
+}
+
+/* Start a thread of this process, pinned to a core or not. */
+static bool wk_start(const char *name, void (*fn)(void *), int arg,
+                     uint8_t prio, int8_t affinity)
+{
+    pcb_t *proc = task_find_process((uint32_t)sys_getpid());
+    tcb_t *t = task_create_thread_on(proc, name, fn, (void *)(intptr_t)arg, prio, 1024u,
+                                     affinity);
+    check(t != NULL, name);
+    return t != NULL;
 }
 
 /* =========================================================================
@@ -441,6 +455,305 @@ static void mode_kill_blocked(void)
 }
 
 /* =========================================================================
+ * kill-reuse (#27) — threads exit while their process is being killed, and
+ * their TCBs go at once to new threads of another process.  The kill must not
+ * touch those.  In each round a killer on core 0 makes a process of KR_VICTIMS
+ * threads that wait on core 1, lets them exit, and kills the process while
+ * they do.  Makers on core 1 keep creating bystanders meanwhile, in this
+ * process, KR_BATCH at a time so that freed TCBs are taken quickly.  A thread
+ * that wakes at every tick often stops the killer halfway through the kill.
+ * Every bystander must live to count itself.
+ *
+ * All this keeps both cores busy at priority 1, so mode_kill_reuse() does not
+ * run until the killer ends it, or KR_LIMIT_US passes.
+ * ========================================================================= */
+#define KR_ROUNDS   1000u
+#define KR_VICTIMS  6u
+#define KR_MAKERS   3u
+#define KR_BATCH    3u
+#define KR_STOP_US  400u
+#define KR_LIMIT_US 30000000u
+
+static volatile bool      kr_quit, kr_start, kr_go, kr_killer_done;
+static volatile uint32_t  kr_made[KR_MAKERS], kr_lived;
+static volatile uint32_t  kr_rounds, kr_killed;
+
+static void kr_spin(uint32_t us)
+{
+    uint32_t t0 = time_us_32();
+    while (time_us_32() - t0 < us) { }
+}
+
+static void kr_bystander(void *arg)
+{
+    (void)arg;
+    kr_spin(20u);
+    /* Not a kmutex: holding one would put off a kill. */
+    spin_lock_t *lock = spin_lock_instance(PICO_SPINLOCK_ID_STRIPED_FIRST);
+    uint32_t     irq  = spin_lock_blocking(lock);
+    kr_lived++;
+    spin_unlock(lock, irq);
+}
+
+static void kr_maker(void *arg)
+{
+    pcb_t *proc = task_find_process((uint32_t)sys_getpid());
+    while (!kr_start) {
+        sys_sleep(1);
+    }
+    uint32_t t0 = time_us_32();
+    while (!kr_quit && time_us_32() - t0 < KR_LIMIT_US) {
+        for (uint32_t n = 0u; n < KR_BATCH; n++) {
+            tcb_t *t = task_create_thread(proc, "hwt-by", kr_bystander, NULL, 1u, 512u);
+            if (t != NULL) { kr_made[(intptr_t)arg]++; }
+        }
+        sys_yield();
+    }
+}
+
+static void kr_stopper(void *arg)
+{
+    (void)arg;
+    while (!kr_quit) {
+        sys_sleep(1);
+        kr_spin(KR_STOP_US);
+    }
+}
+
+static void kr_victim(void *arg)
+{
+    (void)arg;
+    while (!kr_go) {
+        sys_yield();
+    }
+}
+
+static void kr_killer(void *arg)
+{
+    (void)arg;
+    kr_start = true;
+    for (uint32_t i = 0u; i < KR_ROUNDS; i++) {
+        kr_go = false;
+        uint32_t pid  = task_alloc_pid(PID_RANGE_SPAWN);
+        pcb_t   *proc = task_create_process("hwt-victims", pid);
+        uint32_t made = 0u;
+        for (uint32_t n = 0u; proc != NULL && n < KR_VICTIMS; n++) {
+            if (task_create_thread_on(proc, "hwt-victim", kr_victim, NULL, 1u, 512u,
+                                      THREAD_AFFINITY_C1) != NULL) {
+                made++;
+            }
+        }
+        if (made == KR_VICTIMS) { kr_rounds++; }
+        sys_sleep(1);
+        kr_spin(i % 700u);          /* so that some kills run into the next tick */
+        kr_go = true;
+        if (made == 0u) {
+            if (proc != NULL) { task_free_process(proc); }
+        } else if (task_kill_process(pid)) {
+            kr_killed++;
+        }
+        sys_sleep(1);
+    }
+    kr_quit = kr_killer_done = true;
+}
+
+static void mode_kill_reuse(void)
+{
+    pcb_t *proc = task_find_process((uint32_t)sys_getpid());
+
+    /* The kernel call on its own: a TID that its TCB no longer has. */
+    km_free_running = false;
+    tcb_t *t = task_create_thread(proc, "hwt-free", km_free_thread, NULL, 4u, 1024u);
+    check(t != NULL && wait_flag(&km_free_running, 1000u), "create a thread");
+    if (t != NULL) {
+        uint32_t tid = t->tid;
+        check(sync_kill(t, tid + 1000u) == KILL_GONE, "a kill with a stale TID finds it gone");
+        check(!thread_gone(tid), "and leaves the thread that has the TCB alone");
+        check(task_kill_thread(tid) && thread_gone(tid), "its own TID kills it");
+        check(!task_kill_thread(tid), "killing it again reports that it is gone");
+    }
+
+    kr_quit  = kr_start = kr_killer_done = false;
+    kr_lived = kr_rounds = kr_killed = 0u;
+    for (uint32_t i = 0u; i < KR_MAKERS; i++) {
+        kr_made[i] = 0u;
+        wk_start("hwt-maker", kr_maker, (int)i, 1u, THREAD_AFFINITY_C1);
+    }
+    wk_start("hwt-stopper", kr_stopper, 0, 0u, THREAD_AFFINITY_C0);
+    wk_start("hwt-killer", kr_killer, 0, 1u, THREAD_AFFINITY_C0);
+    bool done = wait_flag(&kr_killer_done, 60000u);
+    kr_quit = true;
+    sys_sleep(200);
+    uint32_t made = 0u;
+    for (uint32_t i = 0u; i < KR_MAKERS; i++) { made += kr_made[i]; }
+    shell_print("[hwtest]   %u full rounds, %u killed in time; %u of %u bystanders lived\r\n",
+                (unsigned)kr_rounds, (unsigned)kr_killed, (unsigned)kr_lived, (unsigned)made);
+    check(done && kr_rounds > KR_ROUNDS / 2u && kr_killed > KR_ROUNDS / 2u,
+          "most processes were killed while their threads ran");
+    check(made > KR_ROUNDS && kr_lived == made, "no bystander was killed");
+}
+
+/* =========================================================================
+ * kill-new (#55) — a thread is killed at the moment it can first be found.
+ * A maker on core 1 creates threads; the killer, on core 0, knows the next TID
+ * and keeps trying to kill it.  A thread that wakes at every tick on core 1
+ * stops the maker anywhere it can be stopped.  The new threads may only run on core 0, below
+ * the killer, so none of them can ever start.  Then threads are created for
+ * one core or the other, and each must start there.
+ * ========================================================================= */
+#define KN_ROUNDS   10000u
+#define KN_WAIT_US  20000u
+#define KN_PINNED   200u
+
+static volatile uint32_t  kn_asked, kn_made, kn_failed, kn_killed, kn_ran;
+static volatile uint32_t  kn_wrong_core, kn_started;
+static volatile uint32_t  kn_first_tid;
+static volatile bool      kn_quit, kn_done;
+
+static void kn_never(void *arg)
+{
+    (void)arg;
+    kn_ran++;
+}
+
+static void kn_maker(void *arg)
+{
+    (void)arg;
+    pcb_t *proc = task_find_process((uint32_t)sys_getpid());
+    while (!kn_quit) {
+        if (kn_made == kn_asked) {
+            continue;
+        }
+        /* The thread may be gone before this returns: do not use the pointer. */
+        if (task_create_thread_on(proc, "hwt-new", kn_never, NULL, 6u, 512u,
+                                  THREAD_AFFINITY_C0) == NULL) {
+            kn_failed++;
+        }
+        kn_made++;
+    }
+}
+
+static void kn_killer(void *arg)
+{
+    (void)arg;
+    kn_first_tid = (uint32_t)sys_gettid() + 1u;   /* we are the newest thread */
+    for (uint32_t i = 0u; i < KN_ROUNDS && kn_failed == 0u; i++) {
+        uint32_t t0 = time_us_32();
+        bool     killed = false;
+        kn_asked = i + 1u;
+        while (!killed && time_us_32() - t0 < KN_WAIT_US) {
+            killed = task_kill_thread(kn_first_tid + i);
+        }
+        if (killed) { kn_killed++; }
+        while (kn_made != kn_asked && time_us_32() - t0 < 2u * KN_WAIT_US) { }
+        if (kn_made != kn_asked || !killed) {
+            break;
+        }
+    }
+    kn_quit = kn_done = true;
+}
+
+static void kn_pinned(void *arg)
+{
+    spin_lock_t *lock = spin_lock_instance(PICO_SPINLOCK_ID_STRIPED_FIRST);
+    uint32_t     irq  = spin_lock_blocking(lock);
+    if ((int)get_core_num() != (int)(intptr_t)arg) { kn_wrong_core++; }
+    kn_started++;
+    spin_unlock(lock, irq);
+}
+
+static void mode_kill_new(void)
+{
+    uint32_t used_before, used_after, free_b, largest;
+    sys_sleep(50);
+    kmem_stats(&used_before, &free_b, &largest);
+
+    kn_asked = kn_made = kn_failed = kn_killed = kn_ran = 0u;
+    kn_wrong_core = kn_started = 0u;
+    kn_quit = kn_done = kr_quit = false;
+    wk_start("hwt-stopper", kr_stopper, 0, 0u, THREAD_AFFINITY_C1);
+    wk_start("hwt-maker", kn_maker, 0, 1u, THREAD_AFFINITY_C1);
+    wk_start("hwt-killer", kn_killer, 0, 1u, THREAD_AFFINITY_C0);
+    bool done = wait_flag(&kn_done, 60000u);
+    kn_quit = kr_quit = true;
+    sys_sleep(100);
+    kmem_stats(&used_after, &free_b, &largest);
+    shell_print("[hwtest]   %u of %u new threads killed, %u ran, heap %+d B\r\n",
+                (unsigned)kn_killed, KN_ROUNDS, (unsigned)kn_ran,
+                (int)(used_after - used_before));
+    check(done && kn_killed == KN_ROUNDS, "every thread was killed as it was created");
+    check(kn_ran == 0u, "none of them ever ran");
+    check(used_after == used_before, "and all their memory is back on the heap");
+
+    pcb_t   *proc = task_find_process((uint32_t)sys_getpid());
+    uint32_t made = 0u;
+    for (uint32_t i = 0u; i < KN_PINNED; i++) {
+        int8_t core = (i & 1u) ? THREAD_AFFINITY_C1 : THREAD_AFFINITY_C0;
+        if (task_create_thread_on(proc, "hwt-pinned", kn_pinned, (void *)(intptr_t)core,
+                                  1u, 512u, core) != NULL) {
+            made++;
+        }
+        if ((i & 7u) == 7u) { sys_sleep(2); }
+    }
+    sys_sleep(50);
+    check(made == KN_PINNED && kn_started == made, "threads made for one core all ran");
+    check(kn_wrong_core == 0u, "and started on that core");
+}
+
+/* =========================================================================
+ * gpio (#16, #32) — what /dev/gpio allows and refuses.  Drives one pin, which
+ * must have nothing connected; no Display Pack uses it.
+ * ========================================================================= */
+#define GP_PIN  22u
+
+static int gp(uint32_t cmd, uint32_t pin, uint32_t val)
+{
+    uint32_t w = pin | (val << 16);
+    int      r = dev_ioctl(DEV_GPIO, cmd, &w);
+    return (r == 0 && cmd == IOCTL_GPIO_GET_VAL) ? (int)w : r;
+}
+
+static void mode_gpio(void)
+{
+    check(dev_ioctl(DEV_GPIO, IOCTL_GPIO_SET_DIR, NULL) < 0 &&
+          dev_ioctl(DEV_GPIO, IOCTL_GPIO_SET_VAL, NULL) < 0 &&
+          dev_ioctl(DEV_GPIO, IOCTL_GPIO_GET_VAL, NULL) < 0, "a NULL argument is refused");
+    check(gp(IOCTL_GPIO_SET_DIR, NUM_BANK0_GPIOS, 1u) < 0 &&
+          gp(IOCTL_GPIO_SET_VAL, 255u, 1u) < 0 &&
+          gp(IOCTL_GPIO_GET_VAL, NUM_BANK0_GPIOS, 0u) < 0, "so is a pin the chip does not have");
+
+    /* From the state after reset: no gpio_init() by the app. */
+    gpio_deinit(GP_PIN);
+    check(gp(IOCTL_GPIO_SET_VAL, GP_PIN, 1u) == 0 && gp(IOCTL_GPIO_SET_DIR, GP_PIN, 1u) == 0,
+          "an unused pin can be used at once");
+    sys_sleep(1);
+    check(gp(IOCTL_GPIO_GET_VAL, GP_PIN, 0u) == 1, "it starts at the level set before");
+    gp(IOCTL_GPIO_SET_VAL, GP_PIN, 0u);
+    sys_sleep(1);
+    check(gp(IOCTL_GPIO_GET_VAL, GP_PIN, 0u) == 0, "and can be driven low");
+
+    gpio_set_function(GP_PIN, GPIO_FUNC_PWM);
+    check(gp(IOCTL_GPIO_SET_DIR, GP_PIN, 1u) < 0 && gp(IOCTL_GPIO_SET_VAL, GP_PIN, 1u) < 0,
+          "a pin that a peripheral uses cannot be changed");
+    check(gp(IOCTL_GPIO_GET_VAL, GP_PIN, 0u) >= 0 &&
+          gpio_get_function(GP_PIN) == GPIO_FUNC_PWM, "but can be read, and keeps its function");
+    gpio_deinit(GP_PIN);
+
+#ifdef PICOOS_DISPLAY_ENABLE
+    check(gp(IOCTL_GPIO_SET_DIR, 17u, 0u) < 0 && gp(IOCTL_GPIO_SET_VAL, 16u, 0u) < 0,
+          "the display's pins cannot be changed");
+    check(gp(IOCTL_GPIO_GET_VAL, 12u, 0u) == 1, "a button can be read (not pressed)");
+#endif
+#ifdef PICOOS_LED_ENABLE
+    check(gp(IOCTL_GPIO_SET_VAL, 6u, 0u) < 0, "nor can the LED's");
+#endif
+#ifdef PICOOS_WIFI_ENABLE
+    check(gp(IOCTL_GPIO_SET_DIR, 23u, 0u) < 0 && gp(IOCTL_GPIO_SET_VAL, 25u, 1u) < 0,
+          "nor can the radio's");
+#endif
+}
+
+/* =========================================================================
  * wake — a thread that wakes from a sleep or a semaphore runs within a tick
  * or two if it outranks whatever its core is running, instead of at the end
  * of that thread's 10 ms slice.  Busy threads of equal priority still share
@@ -495,16 +808,6 @@ static void wk_waiter(void *arg)
         if (late > wk_worst[1u + other]) { wk_worst[1u + other] = late; }
     }
     wk_done = true;
-}
-
-static bool wk_start(const char *name, void (*fn)(void *), int arg,
-                     uint8_t prio, int8_t affinity)
-{
-    pcb_t *proc = task_find_process((uint32_t)sys_getpid());
-    tcb_t *t = task_create_thread(proc, name, fn, (void *)(intptr_t)arg, prio, 1024u);
-    check(t != NULL, name);
-    if (t != NULL) { t->affinity = affinity; }
-    return t != NULL;
 }
 
 static void mode_wake(void)
@@ -779,6 +1082,9 @@ static const hwtest_mode_t modes[] = {
     { "fs-longname", mode_fs_longname, true, "over-long file name is refused (#7)" },
     { "fs-fds",     mode_fs_fds,     true,  "readers during a write, deleted-file fds (#31, #8)" },
     { "kill-blocked", mode_kill_blocked, true, "a killed waiter is freed at once (#5)" },
+    { "kill-reuse", mode_kill_reuse, true,  "a kill never hits another thread (#27)" },
+    { "kill-new",   mode_kill_new,   true,  "a kill of a thread being created (#55)" },
+    { "gpio",       mode_gpio,       true,  "what /dev/gpio allows and refuses (#16, #32)" },
     { "wake",       mode_wake,       true,  "a woken thread preempts lower ones at once (#41)" },
     { "current",    mode_current,    true,  "CURRENT_TCB is right while a thread changes core (#42)" },
     { "flash-wake", mode_flash_wake, true,  "core 1 runs again before a woken thread does (#43)" },

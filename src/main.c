@@ -24,6 +24,9 @@
 #include "kernel/vfs.h"
 #include "kernel/fs.h"
 #include "shell/shell.h"
+#ifdef PICOOS_DEMO_APPS
+#include "apps/demo.h"
+#endif
 #ifdef PICOOS_WIFI_ENABLE
 #include "kernel/wifi.h"
 #endif
@@ -185,6 +188,9 @@ int main(void)
     dev_init();    /* register device descriptors                  */
     vfs_init();    /* mount /dev entries, open-fd table            */
     fs_init();     /* mount flash FS or format if first boot       */
+#ifdef PICOOS_DEMO_APPS
+    demo_ipc_init();   /* shared by `run producer` and `run consumer` */
+#endif
 
     /* ------------------------------------------------------------------
      * 5. Create the kernel process (PID 1)
@@ -228,15 +234,11 @@ int main(void)
      * One pinned idle thread per core ensures the scheduler always finds
      * an eligible READY thread regardless of what other threads are doing.
      * ------------------------------------------------------------------ */
-    tcb_t *idle_tcb = task_create_thread(kernel_proc, "idle",
-                                         idle_thread, NULL,
-                                         7u, IDLE_STACK_SIZE);
-    if (idle_tcb != NULL) { idle_tcb->affinity = THREAD_AFFINITY_C0; }
+    task_create_thread_on(kernel_proc, "idle", idle_thread, NULL,
+                          7u, IDLE_STACK_SIZE, THREAD_AFFINITY_C0);
 
-    tcb_t *idle1_tcb = task_create_thread(kernel_proc, "idle1",
-                                          idle1_thread, NULL,
-                                          7u, IDLE_STACK_SIZE);
-    if (idle1_tcb != NULL) { idle1_tcb->affinity = THREAD_AFFINITY_C1; }
+    task_create_thread_on(kernel_proc, "idle1", idle1_thread, NULL,
+                          7u, IDLE_STACK_SIZE, THREAD_AFFINITY_C1);
 
     /* ------------------------------------------------------------------
      * 7. Shell thread — priority 2, service stack

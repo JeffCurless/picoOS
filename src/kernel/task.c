@@ -87,10 +87,11 @@ static pid_range_info_t pid_ranges[PID_RANGE_COUNT] = {
  * the shell runs `run` on core 0) could both claim the same free slot.
  *
  * Lock order: sched_lock -> task_lock.  task_free_thread() is called from
- * sched_next_thread() / sched_unblock() with sched_lock possibly held, so
- * task_lock nests inside it.  task_lock itself is a leaf: nothing takes
- * another lock while holding it — kmalloc/kfree (heap_lock) and
- * sched_add_thread (sched_lock) run before or after the critical section.
+ * sched_next_thread() / sched_unblock() with sched_lock possibly held, and
+ * sched_kill() calls task_thread_state() with it held, so task_lock nests
+ * inside it.  task_create_thread_on() takes both, in that order.  task_lock
+ * itself is a leaf: nothing takes another lock while holding it, and
+ * kmalloc/kfree (heap_lock) run before or after the critical section.
  *
  * The lookups (task_find_*, task_get_*_slot) stay unlocked: they hand back
  * a pointer the caller uses after any lock would be released anyway, so
@@ -198,15 +199,17 @@ static void free_process_locked(pcb_t *p)
  * with the thread's saved EXC_RETURN value which causes the hardware to pop r0-r3, r12,
  * lr, pc, xpsr from the PSP stack.
  *
- * The stack is allocated and painted before task_lock is taken, so the
- * lock is held only for the slot claim and never across kmalloc.
+ * The stack is allocated, painted and given its frame before any lock is
+ * taken, so the locks are held only to claim the slot, fill in the TCB and
+ * queue the thread, and never across kmalloc.
  * ------------------------------------------------------------------------- */
-tcb_t *task_create_thread(pcb_t      *proc,
-                           const char *name,
-                           void      (*entry)(void *),
-                           void       *arg,
-                           uint8_t     priority,
-                           uint32_t    stack_size)
+tcb_t *task_create_thread_on(pcb_t      *proc,
+                              const char *name,
+                              void      (*entry)(void *),
+                              void       *arg,
+                              uint8_t     priority,
+                              uint32_t    stack_size,
+                              int8_t      affinity)
 {
     /* The initial frame alone is 64 bytes; anything this small cannot run
      * a C function.  Round up to 8 so the stack top keeps the 8-byte
@@ -228,65 +231,11 @@ tcb_t *task_create_thread(pcb_t      *proc,
     /* Canary at the very bottom of the stack (lowest address). */
     words[0] = STACK_CANARY;
 
-    uint32_t save = spinlock_irq_acquire(&task_lock);
-
-    /* A process being killed (or already freed: memset clears alive) gets
-     * no new threads — it would outlive the kill. */
-    if (proc != NULL && (!proc->alive || proc->thread_count >= MAX_THREADS)) {
-        spinlock_irq_release(&task_lock, save);
-        kfree(stack);
-        return NULL;
-    }
-
-    /* Find a free TCB slot. */
-    int slot = -1;
-    for (int i = 0; i < MAX_THREADS; i++) {
-        if (!tcb_used[i]) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot < 0) {
-        spinlock_irq_release(&task_lock, save);
-        kfree(stack);
-        return NULL;   /* pool exhausted */
-    }
-
-    tcb_t *t = &tcb_pool[slot];
-    tcb_used[slot] = true;
-
-    /* Basic fields. */
-    t->tid        = next_tid++;
-    t->pid        = proc ? proc->pid : 0;
-    t->stack_base = stack;
-    t->stack_size = stack_size;
-    t->priority   = priority;
-    t->affinity   = THREAD_AFFINITY_ANY; /* run on any core */
-    t->state      = THREAD_NEW;          /* READY once the frame is built */
-    t->kill_pending = false;
-    t->mutex_depth  = 0;
-    t->wake_time_us = 0;
-    t->cpu_time_us  = 0;
-    t->next       = NULL;
-    t->wait_next  = NULL;
-    t->wait_list  = NULL;
-    t->wait_lock  = NULL;
-
-    strncpy(t->name, name ? name : "thread", sizeof(t->name) - 1);
-    t->name[sizeof(t->name) - 1] = '\0';
-
-    /* Link thread into its owning process. */
-    if (proc != NULL) {
-        proc->threads[proc->thread_count++] = t;
-    }
-
-    spinlock_irq_release(&task_lock, save);
-
-    /* Build the initial stack frame.  The slot is ours, and the thread is
-     * not on a ready queue yet, so no lock is needed.
+    /* Build the initial stack frame.  Nobody else knows this memory yet, so
+     * no lock is needed.
      *
      * We work from the top of the stack downward:
-     *   stack_top = stack_base + stack_size
+     *   stack_top = stack + stack_size
      *
      * First, lay down the 8-word hardware exception frame (auto-saved by
      * the CPU when it takes the first exception return):
@@ -297,7 +246,7 @@ tcb_t *task_create_thread(pcb_t      *proc,
      *
      * saved_sp points to the bottom of the software frame (the r4 word).
      */
-    uint32_t *stack_top = (uint32_t *)(t->stack_base + stack_size);
+    uint32_t *stack_top = (uint32_t *)(stack + stack_size);
 
     /* Index from stack_top going down (stack_top[-1] is the first word
      * pushed, i.e. the highest address in the frame). */
@@ -322,6 +271,64 @@ tcb_t *task_create_thread(pcb_t      *proc,
     stack_top[-15] = 0;  /* r5  */
     stack_top[-16] = 0;  /* r4  */
 
+    /* From here until the locks are released the thread does not exist for
+     * anyone else, and after that it is complete and on its ready queue.  So a
+     * kill can never find it half made (#55). */
+    uint32_t sched_save = sched_lock_acquire();
+    uint32_t save       = spinlock_irq_acquire(&task_lock);
+
+    /* A process being killed (or already freed: memset clears alive) gets
+     * no new threads — it would outlive the kill. */
+    if (proc != NULL && (!proc->alive || proc->thread_count >= MAX_THREADS)) {
+        spinlock_irq_release(&task_lock, save);
+        sched_lock_release(sched_save);
+        kfree(stack);
+        return NULL;
+    }
+
+    /* Find a free TCB slot. */
+    int slot = -1;
+    for (int i = 0; i < MAX_THREADS; i++) {
+        if (!tcb_used[i]) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        spinlock_irq_release(&task_lock, save);
+        sched_lock_release(sched_save);
+        kfree(stack);
+        return NULL;   /* pool exhausted */
+    }
+
+    tcb_t *t = &tcb_pool[slot];
+    tcb_used[slot] = true;
+
+    /* Basic fields. */
+    t->tid        = next_tid++;
+    t->pid        = proc ? proc->pid : 0;
+    t->stack_base = stack;
+    t->stack_size = stack_size;
+    t->priority   = priority;
+    t->affinity   = affinity;
+    t->state      = THREAD_READY;
+    t->kill_pending = false;
+    t->mutex_depth  = 0;
+    t->wake_time_us = 0;
+    t->cpu_time_us  = 0;
+    t->next       = NULL;
+    t->wait_next  = NULL;
+    t->wait_list  = NULL;
+    t->wait_lock  = NULL;
+
+    strncpy(t->name, name ? name : "thread", sizeof(t->name) - 1);
+    t->name[sizeof(t->name) - 1] = '\0';
+
+    /* Link thread into its owning process. */
+    if (proc != NULL) {
+        proc->threads[proc->thread_count++] = t;
+    }
+
     /* saved_sp points to the r4 word — the lowest address in the combined
      * frame.  That matches what the PendSV handler expects to find. */
     t->saved_sp   = &stack_top[-16];
@@ -334,11 +341,23 @@ tcb_t *task_create_thread(pcb_t      *proc,
      * suspension so future restores use the correct frame size. */
     t->exc_return = 0xFFFFFFFDu;
 
-    /* Notify the scheduler so it can add the thread to a ready queue. */
-    t->state = THREAD_READY;
     sched_add_thread(t);
 
+    spinlock_irq_release(&task_lock, save);
+    sched_lock_release(sched_save);
+
     return t;
+}
+
+tcb_t *task_create_thread(pcb_t      *proc,
+                           const char *name,
+                           void      (*entry)(void *),
+                           void       *arg,
+                           uint8_t     priority,
+                           uint32_t    stack_size)
+{
+    return task_create_thread_on(proc, name, entry, arg, priority, stack_size,
+                                 THREAD_AFFINITY_ANY);
 }
 
 /* -------------------------------------------------------------------------
@@ -480,6 +499,17 @@ uint32_t task_process_serial(uint32_t pid)
     uint32_t s    = (p != NULL) ? p->serial : 0u;
     spinlock_irq_release(&task_lock, save);
     return s;
+}
+
+/* Also locked: task_free_thread() clears a TCB under task_lock, so tid and
+ * state belong together here. */
+bool task_thread_state(const tcb_t *t, uint32_t tid, thread_state_t *state)
+{
+    uint32_t save  = spinlock_irq_acquire(&task_lock);
+    bool     found = (t->tid == tid);
+    *state = t->state;
+    spinlock_irq_release(&task_lock, save);
+    return found;
 }
 
 /* -------------------------------------------------------------------------
@@ -670,48 +700,55 @@ void task_free_process(pcb_t *p)
  * KILL_RETRY covers windows a few instructions wide (t blocking or being
  * woken on the other core), so yielding and trying again ends quickly.
  * ------------------------------------------------------------------------- */
-void task_kill_thread(tcb_t *t)
+bool task_kill_thread(uint32_t tid)
 {
+    tcb_t *t = task_find_thread(tid);
     if (t == NULL) {
-        return;
+        return false;
     }
+    /* t may exit, and its slot be reused, at any time from here on.  Each
+     * attempt checks under the locks that the slot still holds tid. */
     kill_result_t r;
-    while ((r = sync_kill(t)) == KILL_RETRY) {
+    while ((r = sync_kill(t, tid)) == KILL_RETRY) {
         sched_yield();
     }
     if (r == KILL_FREE) {
         task_free_thread(t);   /* also frees the PCB when last thread gone */
     }
+    return r != KILL_GONE;
 }
 
 /* -------------------------------------------------------------------------
  * task_kill_process
  *
- * Kill every thread in proc.  The PCB is freed with its last thread, which
- * may be later than this call (see task_kill_thread), so mark it not alive
- * now: owners of WiFi/BT continuous scans are reclaimed on that, and
+ * Kill every thread of the process.  The PCB is freed with its last thread,
+ * which may be later than this call (see task_kill_thread), so mark it not
+ * alive now: owners of WiFi/BT continuous scans are reclaimed on that, and
  * task_create_thread() refuses to add threads to it.
  *
- * Snapshot the thread array first (under task_lock), because
- * task_free_thread() compacts proc->threads[] as it goes and would corrupt
- * a live iteration.
+ * Copy the TIDs first (under task_lock), because task_free_thread() compacts
+ * proc->threads[] as it goes and would corrupt a live iteration.  TIDs, not
+ * pointers: a thread that exits before its turn leaves its TCB to whoever
+ * creates a thread next (#27).
  * ------------------------------------------------------------------------- */
-void task_kill_process(pcb_t *proc)
+bool task_kill_process(uint32_t pid)
 {
-    if (proc == NULL) {
-        return;
-    }
+    uint32_t tids[MAX_THREADS];
+    uint32_t count = 0u;
 
-    tcb_t *snapshot[MAX_THREADS];
     uint32_t save = spinlock_irq_acquire(&task_lock);
-    proc->alive = false;
-    uint32_t count = proc->thread_count;
-    for (uint32_t i = 0; i < count; i++) {
-        snapshot[i] = proc->threads[i];
+    pcb_t   *proc = find_process_locked(pid);
+    if (proc != NULL) {
+        proc->alive = false;
+        count = proc->thread_count;
+        for (uint32_t i = 0; i < count; i++) {
+            tids[i] = proc->threads[i]->tid;
+        }
     }
     spinlock_irq_release(&task_lock, save);
 
     for (uint32_t i = 0; i < count; i++) {
-        task_kill_thread(snapshot[i]);
+        task_kill_thread(tids[i]);
     }
+    return proc != NULL;
 }

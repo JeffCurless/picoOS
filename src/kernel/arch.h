@@ -249,6 +249,11 @@ static inline void    gpio_init(uint32_t gpio)                        { (void)gp
 static inline void    gpio_set_dir(uint32_t gpio, bool out)           { (void)gpio; (void)out; }
 static inline void    gpio_put(uint32_t gpio, bool v)                 { (void)gpio; (void)v; }
 static inline bool    gpio_get(uint32_t gpio)                         { (void)gpio; return false; }
+typedef uint gpio_function_t;
+#define NUM_BANK0_GPIOS 30u
+#define GPIO_FUNC_SIO   5u
+#define GPIO_FUNC_NULL  0x1fu
+static inline gpio_function_t gpio_get_function(uint32_t gpio)        { (void)gpio; return GPIO_FUNC_NULL; }
 
 /* SPI stubs --------------------------------------------------------------- */
 typedef uint8_t spi_inst_t;
@@ -270,7 +275,7 @@ static inline uint     pwm_gpio_to_channel(uint32_t gpio)                       
 static inline void     pwm_set_wrap(uint slice, uint16_t wrap)                     { (void)slice;(void)wrap; }
 static inline void     pwm_set_chan_level(uint slice, uint chan, uint16_t lv)       { (void)slice;(void)chan;(void)lv; }
 static inline void     pwm_set_enabled(uint slice, bool en)                        { (void)slice;(void)en; }
-#define GPIO_FUNC_PWM  5u
+#define GPIO_FUNC_PWM  4u
 
 #endif /* defined(__arm__) || defined(__thumb__) */
 

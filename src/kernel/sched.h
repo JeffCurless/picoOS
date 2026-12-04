@@ -99,6 +99,7 @@ bool sched_unblock(tcb_t *t);
  * sched_kill — mark t killed, under the scheduler lock.  Use
  *              task_kill_thread() rather than this.
  *
+ *   tid       the thread to kill.  If t no longer holds it, nothing is done.
  *   on_list   t->wait_list is set and the caller holds t->wait_lock, so a
  *             BLOCKED t can be unlinked from its waiter list right now
  *             (sync_kill() does that on KILL_FREE).
@@ -113,10 +114,11 @@ bool sched_unblock(tcb_t *t);
  *               switching out on the other core, its waker is between
  *               dequeueing and waking it, or it is about to join a list.
  *               Each window is a few instructions; yield and try again.
+ *   KILL_GONE   thread tid has exited; t is free or another thread's.
  */
-typedef enum { KILL_DONE, KILL_FREE, KILL_RETRY } kill_result_t;
+typedef enum { KILL_DONE, KILL_FREE, KILL_RETRY, KILL_GONE } kill_result_t;
 
-kill_result_t sched_kill(tcb_t *t, bool on_list);
+kill_result_t sched_kill(tcb_t *t, uint32_t tid, bool on_list);
 
 /*
  * sched_kill_point — called by kmutex_unlock() when the current thread has
@@ -141,8 +143,16 @@ void sched_sleep(uint32_t ms);
 tcb_t *sched_next_thread(void);
 
 /*
+ * sched_lock_acquire / sched_lock_release — take the scheduler lock (IRQs off)
+ *                    around a step that the scheduler and kills must see as
+ *                    one.  Only for task_create_thread_on(); keep it short.
+ */
+uint32_t sched_lock_acquire(void);
+void     sched_lock_release(uint32_t save);
+
+/*
  * sched_add_thread — add a newly created READY thread to the appropriate
- *                    priority queue.  Also called by sched_unblock.
+ *                    priority queue.  The caller holds the scheduler lock.
  */
 void sched_add_thread(tcb_t *t);
 

@@ -48,19 +48,6 @@
 #include <string.h>
 #include <stdlib.h>
 
-/* =========================================================================
- * Hardware pin definitions
- * ========================================================================= */
-#define DISP_PIN_SCK  18u
-#define DISP_PIN_MOSI 19u
-#define DISP_PIN_CS   17u
-#define DISP_PIN_DC   16u
-#define DISP_PIN_BL   20u
-#define DISP_PIN_BTN_A 12u
-#define DISP_PIN_BTN_B 13u
-#define DISP_PIN_BTN_X 14u
-#define DISP_PIN_BTN_Y 15u
-
 /* Viewport offset inside the ST7789 physical array.
  * Display Pack uses a 240×135 window of the 320×240 physical array.
  * Display Pack 2 uses the full 320×240 array, so both offsets are 0. */

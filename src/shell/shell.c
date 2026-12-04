@@ -287,7 +287,10 @@ static int cmd_kill(int argc, char **argv)
 
     /* Never this thread: the shell is PID_SHELL, in the kernel range
      * refused above, so no self-kill handling is needed (SYS_KILL has it). */
-    task_kill_thread(t);
+    if (!task_kill_thread(tid)) {
+        shell_print("kill: thread %u has just exited\r\n", (unsigned)tid);
+        return -1;
+    }
     shell_print("kill: thread %u (%s) killed\r\n", (unsigned)tid, name);
     /* If that was the process's last thread, close what it left open.
      * A thread that holds a kmutex dies only when it releases it; its
@@ -318,7 +321,10 @@ static int cmd_killproc(int argc, char **argv)
     }
     shell_print("killproc: killing process %u (%s)\r\n",
                 (unsigned)pid, p->name);
-    task_kill_process(p);
+    if (!task_kill_process(pid)) {
+        shell_print("killproc: process %u has just exited\r\n", (unsigned)pid);
+        return -1;
+    }
     if (CURRENT_TCB->state == THREAD_ZOMBIE) {
         sched_yield();   /* killed our own process: reaped, does not return */
     }

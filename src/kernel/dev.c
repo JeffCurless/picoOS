@@ -295,8 +295,7 @@ static void flash_close(void)
  * GPIO device (stub)
  * ========================================================================= */
 
-/* gpio_open — open the GPIO device.  Individual pins must be configured via
- * IOCTL_GPIO_SET_DIR before they can be read or written. */
+/* gpio_open — nothing to do: each pin is set up when it is first used. */
 static int gpio_open(void)
 {
     return 0;
@@ -322,6 +321,27 @@ static int gpio_write(const uint8_t *buf, uint32_t len)
     return -1;
 }
 
+/* Pins that belong to the system on this build.  An app may read them but not
+ * change them: that could stop the display or the radio. */
+#define PIN_BIT(p)  (1ull << (p))
+
+static const uint64_t gpio_system_pins = 0u
+#ifdef PICOOS_DISPLAY_ENABLE
+    | PIN_BIT(DISP_PIN_BTN_A) | PIN_BIT(DISP_PIN_BTN_B)
+    | PIN_BIT(DISP_PIN_BTN_X) | PIN_BIT(DISP_PIN_BTN_Y)
+    | PIN_BIT(DISP_PIN_DC)    | PIN_BIT(DISP_PIN_CS)
+    | PIN_BIT(DISP_PIN_SCK)   | PIN_BIT(DISP_PIN_MOSI) | PIN_BIT(DISP_PIN_BL)
+#endif
+#ifdef PICOOS_LED_ENABLE
+    | PIN_BIT(LED_PIN_R) | PIN_BIT(LED_PIN_G) | PIN_BIT(LED_PIN_B)
+#endif
+#ifdef CYW43_DEFAULT_PIN_WL_REG_ON     /* W boards: wired to the radio chip */
+    | PIN_BIT(CYW43_DEFAULT_PIN_WL_REG_ON)  | PIN_BIT(CYW43_DEFAULT_PIN_WL_DATA_OUT)
+    | PIN_BIT(CYW43_DEFAULT_PIN_WL_DATA_IN) | PIN_BIT(CYW43_DEFAULT_PIN_WL_HOST_WAKE)
+    | PIN_BIT(CYW43_DEFAULT_PIN_WL_CLOCK)   | PIN_BIT(CYW43_DEFAULT_PIN_WL_CS)
+#endif
+    ;
+
 /* gpio_ioctl — configure and read/write individual GPIO pins.
  *
  * All commands take a uint32_t *arg with the following encoding:
@@ -333,32 +353,45 @@ static int gpio_write(const uint8_t *buf, uint32_t len)
  *   IOCTL_GPIO_SET_VAL — call gpio_put() for the specified pin.
  *   IOCTL_GPIO_GET_VAL — read the pin level; overwrites *arg with 0 or 1.
  *
- * Returns 0 on success, -1 for unknown commands. */
+ * A pin that nothing has used since reset becomes a GPIO input here, with its
+ * output value low.  The value can be set before the direction, so that an
+ * output starts at the right level.
+ *
+ * Returns 0 on success.  Returns -1 for an unknown command, a NULL arg, a pin
+ * the chip does not have, and an attempt to change a pin that belongs to the
+ * system or that a peripheral (PWM, SPI, ...) is using. */
 static int gpio_ioctl(uint32_t cmd, void *arg)
 {
+    if (arg == NULL ||
+        (cmd != IOCTL_GPIO_SET_DIR && cmd != IOCTL_GPIO_SET_VAL && cmd != IOCTL_GPIO_GET_VAL)) {
+        return -1;
+    }
+
+    uint32_t *word = (uint32_t *)arg;
+    uint32_t  pin  = *word & 0xFFu;
+    bool      on   = ((*word >> 16) & 0x1u) != 0u;
+    if (pin >= NUM_BANK0_GPIOS) {
+        return -1;
+    }
+
+    gpio_function_t func = gpio_get_function(pin);
+    if (cmd != IOCTL_GPIO_GET_VAL &&
+        ((gpio_system_pins & PIN_BIT(pin)) != 0u ||
+         (func != GPIO_FUNC_NULL && func != GPIO_FUNC_SIO))) {
+        return -1;
+    }
+    if (func == GPIO_FUNC_NULL) {
+        gpio_init(pin);
+    }
+
     if (cmd == IOCTL_GPIO_SET_DIR) {
-        uint32_t val = *(uint32_t *)arg;
-        uint32_t pin = val & 0xFFu;
-        uint32_t dir = (val >> 16) & 0x1u;
-        gpio_set_dir(pin, dir ? GPIO_OUT : GPIO_IN);
-        return 0;
-    }
-    if (cmd == IOCTL_GPIO_SET_VAL) {
-        uint32_t val = *(uint32_t *)arg;
-        uint32_t pin = val & 0xFFu;
-        uint32_t out = (val >> 16) & 0x1u;
-        gpio_put(pin, out);
-        return 0;
-    }
-    if (cmd == IOCTL_GPIO_GET_VAL) {
-        /* arg points to uint32_t encoding: lower 8 bits = pin number.
-         * On return the same word is overwritten with the pin value.    */
-        uint32_t *word = (uint32_t *)arg;
-        uint32_t  pin  = *word & 0xFFu;
+        gpio_set_dir(pin, on ? GPIO_OUT : GPIO_IN);
+    } else if (cmd == IOCTL_GPIO_SET_VAL) {
+        gpio_put(pin, on);
+    } else {
         *word = gpio_get(pin) ? 1u : 0u;
-        return 0;
     }
-    return -1;
+    return 0;
 }
 
 /* gpio_close — no-op; GPIO pin state is preserved after the device is closed

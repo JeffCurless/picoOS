@@ -564,10 +564,12 @@ pool.  Check `threads` after launching to confirm no slots are exhausted.
 IPC objects (`kmutex_t`, `ksemaphore_t`, `mqueue_t`, `event_flags_t`) are
 plain structs.  To share one between two separately-launched apps, declare it
 as a global in a common module and expose it via a header.  It must be
-initialised exactly once, before either app uses it.  `demo.c` shows one way:
-the producer calls `demo_ipc_init()` when it starts and then sets a
-`demo_ipc_ready` flag, and the consumer waits for that flag before touching
-the queue.
+initialised exactly once, before either app uses it.  Initialising it again
+while a thread waits on it wipes the waiter list, and that thread is never
+woken.  So don't do it when an app starts, because an app can be run twice.
+`demo.c` shows one way: `main()` calls `demo_ipc_init()` once at boot, and the
+producer and the consumer just use the queue.  A project built on picoOS can
+do the same in `picoos_project_init()`.
 
 ---
 

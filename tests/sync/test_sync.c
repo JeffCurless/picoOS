@@ -804,7 +804,7 @@ static void kill_blocked_sem_hook(void)
     tcb_t *self    = (tcb_t *)current_tcb[0];
     kb_was_listed  = (kb_sem.waiters == self && self->wait_list == &kb_sem.waiters &&
                       self->wait_lock == &kb_sem.spin);
-    kb_result      = sync_kill(self);
+    kb_result      = sync_kill(self, self->tid);
     kb_list_empty  = (kb_sem.waiters == NULL);
     kb_fields_clear = (self->wait_list == NULL && self->wait_lock == NULL &&
                        self->wait_next == NULL);
@@ -826,11 +826,33 @@ static void test_kill_blocked_semaphore_waiter(void)
     END_TEST();
 }
 
+/* #27: the TCB of a thread that exited may already be another thread's. */
+static void kill_stale_tid_hook(void)
+{
+    tcb_t *self    = (tcb_t *)current_tcb[0];
+    kb_result      = sync_kill(self, self->tid + 1u);
+    kb_was_listed  = (kb_sem.waiters == self && self->state == THREAD_BLOCKED);
+    ksemaphore_signal(&kb_sem);        /* a normal wake-up still works */
+    self->state    = THREAD_RUNNING;
+}
+
+static void test_kill_of_a_reused_tcb(void)
+{
+    BEGIN_TEST(kill_with_a_stale_tid_leaves_the_new_thread_alone);
+    ksemaphore_init(&kb_sem, 0);
+    mock_yield_hook = kill_stale_tid_hook;
+    ksemaphore_wait(&kb_sem);
+
+    CHECK(kb_result == KILL_GONE, "sync_kill says that the thread is gone");
+    CHECK(kb_was_listed, "the thread that has the TCB now still waits");
+    END_TEST();
+}
+
 static void kill_blocked_event_hook(void)
 {
     tcb_t *self    = (tcb_t *)current_tcb[0];
     kb_was_listed  = (kb_ev.waiters == self && self->wait_lock == &kb_ev.spin);
-    kb_result      = sync_kill(self);
+    kb_result      = sync_kill(self, self->tid);
     kb_list_empty  = (kb_ev.waiters == NULL);
     self->state    = THREAD_RUNNING;
     kb_ev.flags    = 0x1u;             /* let event_flags_wait() return */
@@ -854,7 +876,7 @@ static void test_kill_unblocked_thread_not_unlinked(void)
     BEGIN_TEST(kill_of_thread_on_no_list_leaves_lists_alone);
     tcb_t *self = (tcb_t *)current_tcb[0];
     CHECK(self->wait_lock == NULL, "a running thread is on no waiter list");
-    CHECK(sync_kill(self) == KILL_DONE, "the mock sched_kill decides (nothing to unlink)");
+    CHECK(sync_kill(self, self->tid) == KILL_DONE, "the mock sched_kill decides (nothing to unlink)");
     END_TEST();
 }
 
@@ -907,6 +929,7 @@ int main(void)
     test_mqueue_interleaved_send_recv();
     test_kill_blocked_semaphore_waiter();
     test_kill_blocked_event_waiter();
+    test_kill_of_a_reused_tcb();
     test_kill_unblocked_thread_not_unlinked();
 
 #ifdef PICOOS_LOCK_DEBUG

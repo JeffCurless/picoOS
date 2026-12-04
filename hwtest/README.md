@@ -48,12 +48,14 @@ The tests create files named `hwt_*.txt` and delete them afterwards. A
 | `test_00_smoke.py` | Version matches the kit, commands present, core threads running; a too-long network name is refused (#47); with `HWTEST_SSID`/`HWTEST_PASSWORD` set, a scan keeps the connection (#49; the log shows the password) |
 | `test_10_fs.py` | `fs write`/`append`/`cat`/`rm`, multi-line write, a file surviving `reboot`, over-long names refused (#7), truncation surviving a reboot (#18), a full-length line keeping its newline (#39), other fds during a write and after a delete (#31, #8) |
 | `test_15_upload.py` | `console.py --upload`: a file arrives unchanged, what the shell cannot store is refused, and a refused upload runs nothing (#50) |
-| `test_20_kill.py` | A kill does not leak a held mutex or open files (#26), or a thread blocked on a primitive that is never signalled (#5) |
+| `test_20_kill.py` | A kill does not leak a held mutex or open files (#26), or a thread blocked on a primitive that is never signalled (#5), never hits another thread (#27), and is safe while the thread is being created (#55) |
 | `test_25_wake.py` | A woken thread preempts a lower-priority one within a tick or two, and equal threads still take turns (#41) |
 | `test_26_current.py` | `CURRENT_TCB` stays right while a thread changes core (#42) |
 | `test_27_flash_wake.py` | A thread that wakes during a flash erase does not leave core 1 halted (#43) |
 | `test_28_print.py` | No output is lost when three threads print at once (#44) |
 | `test_30_stacks.py` | Runs every app that can run unattended, then reports each thread's peak stack use and a suggested `stack_size` |
+| `test_40_gpio.py` | What `/dev/gpio` allows and refuses (#16, #32). **Drives GPIO 22**, which must have nothing connected |
+| `test_45_demo.py` | A waiting `consumer` gets messages from every `producer` started after it (#10) |
 | `../src/apps/hwtest.c` | Device side: `run hwtest <mode>` |
 
 ## Commands go in step with the shell, never on a timer
@@ -108,6 +110,9 @@ apps) handles those in two ways:
 | `kill-mutex` | self-checking | a kill waits for `kmutex_unlock`; the mutex is free afterwards |
 | `kill-file` | self-checking | a killed process's open file is committed and the write buffer freed |
 | `kill-blocked` | self-checking | a thread killed while blocked on a semaphore, event flags, a queue (either side) or a mutex is freed at once; then `MAX_THREADS` + 8 kills in a row leak nothing (#5) |
+| `kill-reuse` | self-checking | kills 1000 processes while their threads exit and other threads take over their TCBs; none of those may die (#27) |
+| `kill-new` | self-checking | kills 10,000 threads, each at the moment it can first be found; none may run or leak memory. Then checks that threads made for one core start there (#55) |
+| `gpio` | self-checking | bad arguments and system pins are refused; an unused pin works at once; a pin used by PWM is left alone (#16, #32). Drives GPIO 22 |
 | `wake` | self-checking | times wake-ups from a sleep and from a semaphore against busy lower-priority threads on each core (limit 2.5 ms), then checks that three equal busy threads share two cores fairly while being interrupted (#41) |
 | `current` | self-checking | three threads keep changing core for 4 s and compare `CURRENT_TCB` with their own TCB (#42) |
 | `flash-wake` | self-checking | writes 20 files from a low-priority thread while a high one wakes at every tick and checks that core 1 is still counting (#43) |

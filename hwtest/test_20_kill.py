@@ -121,6 +121,17 @@ def test_no_threads_left_behind(ctx: Context) -> None:
     check(not leftovers, f"test threads still alive: {leftovers}")
 
 
+def test_device_kill_reuse(ctx: Context) -> None:
+    """#27: threads exit while their process is killed and their TCBs go to
+    new threads of another process, which the kill must not touch."""
+    run_device_test(ctx.pico, "kill-reuse", timeout=60.0)
+
+
+def test_device_kill_new(ctx: Context) -> None:
+    """#55: a thread is killed at the moment it can first be found."""
+    run_device_test(ctx.pico, "kill-new", timeout=90.0)
+
+
 def test_device_kill_blocked(ctx: Context) -> None:
     """#5: a thread killed while it waits on a semaphore, event flags, a
     message queue (either side) or a mutex that is never signalled is freed

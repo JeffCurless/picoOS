@@ -22,6 +22,13 @@
  * ------------------------------------------------------------------------- */
 
 /*
+ * demo_ipc_init — creates the queue and semaphore that the producer and the
+ *                 consumer share.  Called once by main(), before any thread
+ *                 runs.
+ */
+void demo_ipc_init(void);
+
+/*
  * demo_producer — generates counter values every 500 ms, places them in a
  *                 shared message queue and signals a semaphore.
  */

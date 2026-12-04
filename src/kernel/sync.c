@@ -407,8 +407,9 @@ static void event_waiter_free(tcb_t *t);
  * come (#5).
  *
  * t->wait_lock is read without a lock to find which lock to take, then
- * checked again under it: if t was woken (or moved) in between, retry. */
-kill_result_t sync_kill(tcb_t *t)
+ * checked again under it: if t was woken (or moved) in between, retry.
+ * sched_kill() checks that t still is thread tid. */
+kill_result_t sync_kill(tcb_t *t, uint32_t tid)
 {
     spinlock_t *lock = t->wait_lock;
     uint32_t    save = 0u;
@@ -421,7 +422,7 @@ kill_result_t sync_kill(tcb_t *t)
         }
     }
 
-    kill_result_t r = sched_kill(t, lock != NULL);
+    kill_result_t r = sched_kill(t, tid, lock != NULL);
 
     if (lock != NULL) {
         if (r == KILL_FREE) {

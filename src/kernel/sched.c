@@ -86,8 +86,8 @@ void __attribute__((noreturn)) lock_deadlock_panic(
 #endif
 
 /* Spinlock protecting ready_queues[] across both cores.
- * Acquired by sched_add/remove_thread, sched_block/unblock/sleep, and
- * sched_next_thread.  Lock order: sched_lock → heap_lock (in task_free_thread).
+ * Acquired by sched_lock_acquire (for task_create_thread_on), sched_remove_thread,
+ * sched_block/unblock/sleep, and sched_next_thread.  Lock order: sched_lock → heap_lock (in task_free_thread).
  * Never acquire sched_lock while holding a sync-primitive spinlock would
  * violate the ordering — callers of sched_block/unblock do acquire them in
  * the correct order: sync-spinlock first, sched_lock inside. */
@@ -197,13 +197,22 @@ static void sched_remove_thread_raw(tcb_t *t)
 }
 
 /* -------------------------------------------------------------------------
- * sched_add_thread / sched_remove_thread — public, lock-acquiring wrappers
+ * The scheduler lock and the ready queues for task.c.  sched_add_thread()
+ * expects the caller to hold the lock; sched_remove_thread() takes it.
  * ------------------------------------------------------------------------- */
+uint32_t sched_lock_acquire(void)
+{
+    return spinlock_irq_acquire(&sched_lock);
+}
+
+void sched_lock_release(uint32_t save)
+{
+    spinlock_irq_release(&sched_lock, save);
+}
+
 void sched_add_thread(tcb_t *t)
 {
-    uint32_t save = spinlock_irq_acquire(&sched_lock);
     sched_add_thread_raw(t);
-    spinlock_irq_release(&sched_lock, save);
 }
 
 void sched_remove_thread(tcb_t *t)
@@ -275,6 +284,7 @@ bool sched_unblock(tcb_t *t)
  * it, so a thread that is not current on either core here cannot start
  * running before we are done.
  *
+ *   t no longer holds tid KILL_GONE — it exited, and t is free or reused
  *   already ZOMBIE        KILL_DONE — someone else is freeing it
  *   the caller itself     ZOMBIE (or kill_pending if it holds a kmutex);
  *                         reaped by sched_next_thread() at its next yield
@@ -304,16 +314,18 @@ bool sched_unblock(tcb_t *t)
  * thread that is not running, so it cannot change under us; a running one
  * goes the kill_pending way and sched_next_thread() reads it at switch-out.
  * ------------------------------------------------------------------------- */
-kill_result_t sched_kill(tcb_t *t, bool on_list)
+kill_result_t sched_kill(tcb_t *t, uint32_t tid, bool on_list)
 {
-    if (t == NULL) {
-        return KILL_DONE;
-    }
     uint32_t      core   = get_core_num();
     kill_result_t result = KILL_DONE;
 
     uint32_t save = spinlock_irq_acquire(&sched_lock);
-    thread_state_t state = t->state;
+    /* A thread that is not ZOMBIE cannot be freed while we hold sched_lock. */
+    thread_state_t state;
+    if (!task_thread_state(t, tid, &state)) {
+        spinlock_irq_release(&sched_lock, save);
+        return KILL_GONE;
+    }
     bool other = (t == current_tcb[core ^ 1u]);
 
     if (state == THREAD_ZOMBIE) {

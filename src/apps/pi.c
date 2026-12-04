@@ -77,7 +77,6 @@ typedef struct {
     uint32_t seed;      /* per-worker LCG seed (set before thread creation) */
     uint32_t n;         /* number of darts to throw                         */
     uint32_t hits;      /* result written by worker before signalling        */
-    int8_t   affinity;  /* core affinity for this worker                    */
 } pi_worker_arg_t;
 
 static pi_worker_arg_t pi_args[PI_NUM_WORKERS];
@@ -86,7 +85,7 @@ static ksemaphore_t    pi_done;
 /* -------------------------------------------------------------------------
  * pi_worker
  *
- * Runs on whichever core its affinity selects.  Uses a private LCG state
+ * Runs on the core that pi_estimate() created it for.  Uses a private LCG state
  * so no synchronisation is needed during the hot loop.
  * -------------------------------------------------------------------------
  *
@@ -97,8 +96,6 @@ static ksemaphore_t    pi_done;
 static void pi_worker(void *arg)
 {
     pi_worker_arg_t *a = (pi_worker_arg_t *)arg;
-
-    CURRENT_TCB->affinity = a->affinity;
 
     uint32_t state  = a->seed;
     uint32_t hits   = 0u;
@@ -162,17 +159,16 @@ void pi_estimate(void *arg)
     uint64_t t0 = 0u;
     dev_ioctl(DEV_TIMER, IOCTL_TIMER_GET_US, &t0);
 
-    /* task_create_thread returns NULL when the thread pool or heap is
+    /* task_create_thread_on returns NULL when the thread pool or heap is
      * exhausted.  Stop at the first failure: a missing worker would never
      * signal pi_done, and waiting for it would hang this thread forever. */
     uint32_t started = 0u;
     for (uint32_t i = 0u; i < PI_NUM_WORKERS; i++) {
-        pi_args[i].seed     = seeds[i];
-        pi_args[i].n        = PI_PER_WORKER;
-        pi_args[i].hits     = 0u;
-        pi_args[i].affinity = affinity[i];
-        if (task_create_thread(proc, "pi-worker", pi_worker, &pi_args[i],
-                               4u, DEFAULT_STACK_SIZE) == NULL) {
+        pi_args[i].seed = seeds[i];
+        pi_args[i].n    = PI_PER_WORKER;
+        pi_args[i].hits = 0u;
+        if (task_create_thread_on(proc, "pi-worker", pi_worker, &pi_args[i],
+                                  4u, DEFAULT_STACK_SIZE, affinity[i]) == NULL) {
             shell_print("[pi] ERROR: could not create worker %u "
                         "(out of threads or heap)\r\n", (unsigned)i);
             break;
