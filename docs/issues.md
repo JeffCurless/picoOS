@@ -11,7 +11,7 @@ entries are both, and say so.
 ## How this list works
 
 - **Numbers are permanent.** An issue keeps its number for life, and a number
-  is never reused. New issues take the next free number (**#46**).
+  is never reused. New issues take the next free number (**#47**).
 - **Severity:** *medium* means a user can hit it and it loses work or
   resources; *low* means narrow, cosmetic, or only reachable in unusual
   setups.
@@ -45,6 +45,7 @@ entries are both, and say so.
 | 36 | Low | size | Float printf and lwIP asserts still built in |
 | 38 | Low | cleanup | Duplicated code in the shell and `sync.c` |
 | 40 | Low | RAM | `scantest` keeps ~13 KB of static buffers when not running |
+| 46 | Low | wifi | About 0.2% of pings to the board's own access point are lost when idle; power saving suspected |
 
 ---
 
@@ -288,13 +289,44 @@ About 13 KB of BSS is reserved even when `scantest` is not running. That
 matters on Pico W + Display Pack 2 builds, which have about 26 KB of SRAM
 left. Allocating the buffers when `scantest` starts would return it.
 
+### #46 — Pings to the access point are lost when idle
+
+**Where:** `wifi_init()` in `src/kernel/wifi.c`; `wifi_ap_start()` in
+`src/kernel/wifi_ap.c`.
+
+With XRPOS on a Pico W as the access point (0.6.0), about 0.2% of pings from a
+laptop were lost while the link was otherwise idle. The cause is not known. No
+XRPOS test over WiFi has failed because of it.
+
+**Suspect:** the radio's power saving. picoOS never sets the power mode, so the
+driver's default applies: `cyw43_wifi_set_up()` sets `CYW43_DEFAULT_PM`
+(`CYW43_PERFORMANCE_PM`, power save mode 2 with a 200 ms sleep delay) when the
+first interface comes up. That would fit losses on an idle link. Against it:
+this kind of power saving is mainly for a station, and here the board is the
+access point. The laptop's own WiFi power saving could also be the cause.
+
+**To try:** turn it off in `wifi_init()`, after `cyw43_arch_enable_sta_mode()`:
+
+```c
+cyw43_wifi_pm(&cyw43_state, CYW43_NONE_PM);
+```
+
+One call is enough while the station interface stays up, as it does now,
+because the driver sets its default only when no interface is up. It covers
+the access point and `wifi_connect()`, and uses more power.
+
+**To test:** `cyw43_wifi_get_pm()` shows the mode in use. Send at least 5000
+pings with each setting, from the same laptop and place. At 0.2% that is about
+10 losses before, and close to 0 after if this is the cause. If nothing
+changes, turn off power saving on the laptop and repeat.
+
 ---
 
 ## Recently fixed
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
-| 44 | Console output was lost, and USB output could stall, when a thread was preempted while printing | 0.6.2 | |
+| 44 | Console output was lost, and USB output could stall, when a thread was preempted while printing | 0.6.2 | f8e0c51 |
 | 43 | A thread that woke during a flash erase could preempt the writer before the SDK released core 1, which stayed halted meanwhile | 0.6.1 | 27bba4e |
 | 42 | `CURRENT_TCB` gave the other core's thread if the caller was moved while reading it. `wifi_lwip_begin()` could then pin the wrong thread and hold the WiFi lock for ever | 0.6.0 | 71efe8a |
 | 15 | WiFi scans stored bogus RSSI readings (0 or more, or about -95 for a strong network); now the strongest reading of a scan is kept | 0.6.0 | 71efe8a |
