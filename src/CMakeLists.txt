@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------------------
 set(PICOOS_VERSION_MAJOR 0)
 set(PICOOS_VERSION_MINOR 6)
-set(PICOOS_VERSION_EDIT  2)
+set(PICOOS_VERSION_EDIT  3)
 
 message(STATUS "picoOS version        : ${PICOOS_VERSION_MAJOR}.${PICOOS_VERSION_MINOR}.${PICOOS_VERSION_EDIT}")
 
@@ -148,19 +148,48 @@ endif()
 message(STATUS "picoOS Bluetooth      : ${PICOOS_HAS_BT}")
 
 # ---------------------------------------------------------------------------
+# The board's own WiFi network: access point, DHCP server and the shell over
+# TCP (wifi_ap.c, dhcpd.c, netcon.c).  One switch, because each needs the one
+# before it.  They take about 9 KB of SRAM and 6 KB of flash.
+#
+# Empty (the default) = ON for every CYW43 board except Pico W + Display
+# Pack 2, where the framebuffer leaves too little SRAM.  Override with
+#   cmake -B builds/x -DPICOOS_WIFI_AP=ON        # or OFF
+# or, in a parent project, set(PICOOS_WIFI_AP OFF) before add_subdirectory().
+# ---------------------------------------------------------------------------
+if(NOT DEFINED PICOOS_WIFI_AP)
+    set(PICOOS_WIFI_AP "" CACHE STRING
+        "Access point, DHCP server and WiFi console: ON, OFF or empty (per-variant default)")
+endif()
+
+if(NOT PICOOS_HAS_WIFI)
+    set(PICOOS_HAS_AP OFF)
+elseif(NOT "${PICOOS_WIFI_AP}" STREQUAL "")
+    set(PICOOS_HAS_AP ${PICOOS_WIFI_AP})
+elseif(PICOOS_DISPLAY_PACK2 AND NOT PICO_RP2350)
+    set(PICOOS_HAS_AP OFF)
+else()
+    set(PICOOS_HAS_AP ON)
+endif()
+
+message(STATUS "picoOS access point   : ${PICOOS_HAS_AP}")
+
+# ---------------------------------------------------------------------------
 # Thread/process pools and kernel heap
 #
 # The pools are static (about 72 B per TCB, 300 B per PCB).  The kernel heap
 # holds every thread stack, so it is sized per variant from what is left
-# after the display framebuffer and the CYW43/lwIP/BTstack drivers.  Keep at
-# least ~30 KB of SRAM free on WiFi builds: BTstack allocates from the C
-# library heap (HAVE_MALLOC), which is whatever SRAM the linker leaves over.
+# after the display framebuffer and the CYW43/lwIP/BTstack drivers.  The rest
+# is the C library heap (__StackLimit - __end__), which BTstack allocates from
+# (HAVE_MALLOC).  Measured on a Pico W, scanning WiFi and Bluetooth uses about
+# 620 bytes of it and it never grew past 5 KB, so keep at least ~10 KB.
 #
-#   variant                    heap    free SRAM after (v0.4.1 maps, 32/16 pools)
-#   RP2350 (all)               128 KB  ~215-360 KB
-#   RP2040, no WiFi            96 KB   ~60-135 KB
-#   RP2040 WiFi, Display Pack  96 KB   ~38-70 KB
-#   RP2040 WiFi, Display Pack2 64 KB   ~26 KB (75 KB framebuffer)
+#   variant                    heap    C library heap (v0.6.3)
+#   RP2350 (all)               128 KB  201-351 KB
+#   RP2040, no WiFi            96 KB   54-130 KB
+#   RP2040 WiFi, no display    96 KB   55 KB
+#   RP2040 WiFi, Display Pack  96 KB   23 KB
+#   RP2040 WiFi, Display Pack2 64 KB   21 KB (75 KB framebuffer, PICOOS_WIFI_AP off)
 #
 # Override on the command line, e.g. -DPICOOS_HEAP_KB=80 -DPICOOS_MAX_THREADS=24.
 # ---------------------------------------------------------------------------
@@ -239,8 +268,10 @@ if(PICOOS_LED_ENABLE)
 endif()
 
 if(PICOOS_HAS_WIFI)
-    list(APPEND PICOOS_SOURCES kernel/wifi.c kernel/scanbuf.c
-         kernel/wifi_ap.c kernel/dhcpd.c kernel/netcon.c)
+    list(APPEND PICOOS_SOURCES kernel/wifi.c kernel/scanbuf.c)
+    if(PICOOS_HAS_AP)
+        list(APPEND PICOOS_SOURCES kernel/wifi_ap.c kernel/dhcpd.c kernel/netcon.c)
+    endif()
     if(PICOOS_INCLUDE_DEMO_APPS)
         list(APPEND PICOOS_SOURCES apps/scantest.c)
     endif()
@@ -446,6 +477,10 @@ endif()
 
 if(PICOOS_HAS_WIFI)
     target_compile_definitions(picoos PRIVATE PICOOS_WIFI_ENABLE=1)
+endif()
+
+if(PICOOS_HAS_AP)
+    target_compile_definitions(picoos PRIVATE PICOOS_WIFI_AP_ENABLE=1)
 endif()
 
 if(PICOOS_HAS_BT)

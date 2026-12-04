@@ -36,7 +36,7 @@ class Context:
     version: str | None        # "0.4.8", parsed from the kit name
     board: str                 # pico | picow | pico2 | pico2w
     variant: str               # ND | D | D2
-    features: set = field(default_factory=set)   # wifi, bt, display, led, slow
+    features: set = field(default_factory=set)   # wifi, ap, bt, display, led, slow, network
     notes: list = field(default_factory=list)
 
     def info(self, text: str) -> None:

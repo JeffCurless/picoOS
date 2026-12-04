@@ -22,13 +22,14 @@
 
 typedef enum {
     WIFI_STATE_DOWN       = 0,  /* radio up, no AP association          */
-    WIFI_STATE_SCANNING   = 1,  /* active background scan               */
+    WIFI_STATE_SCANNING   = 1,  /* one-shot scan, with no link          */
     WIFI_STATE_CONNECTING = 2,  /* association in progress              */
     WIFI_STATE_UP         = 3,  /* associated and link is up            */
     WIFI_STATE_ERROR      = 4,  /* last operation failed                */
 } wifi_state_t;
 
 #define WIFI_MAX_SCAN_RESULTS 16
+#define WIFI_SSID_MAX         32u   /* longest network name, without the NUL */
 
 /* auth_mode bits.  The CYW43 driver builds these from the beacon's IEs; they
  * are not the CYW43_AUTH_* values wifi_connect() takes.  RSN covers WPA2 and
@@ -146,12 +147,18 @@ void         wifi_scan_stop(void);
 int          wifi_scan_wait(const wifi_scan_list_t **list);
 bool         wifi_scan_running(void);
 
+/* Join a network.  Blocks until it is up or has failed (up to ~30 s).  0,
+ * WIFI_ERR_ARG (ssid not 1 to WIFI_SSID_MAX characters) or another negative
+ * code. */
 int          wifi_connect(const char *ssid, const char *password);
 int          wifi_disconnect(void);
 const char  *wifi_get_ip_str(void);  /* returns dotted-decimal IP, or "0.0.0.0" */
 int          wifi_get_mac(uint8_t mac[6]);  /* STA MAC address; 0 on success */
 
 /* --- The board's own network (access point) -------------------------------
+ *
+ * Only in builds with PICOOS_WIFI_AP_ENABLE (CMake PICOOS_WIFI_AP): all WiFi
+ * boards except, by default, Pico W + Display Pack 2.
  *
  * wifi_ap_start() makes a WPA2 network that computers can join.  The board is
  * at WIFI_AP_IP and gives them addresses by DHCP.  There is no internet on it.
@@ -166,6 +173,7 @@ int          wifi_get_mac(uint8_t mac[6]);  /* STA MAC address; 0 on success */
  * channel, so joining another network with wifi_connect() at the same time may
  * move or disturb this one.
  * ------------------------------------------------------------------------- */
+#ifdef PICOOS_WIFI_AP_ENABLE
 #define WIFI_AP_IP      192, 168, 77, 1
 #define WIFI_AP_IP_STR  "192.168.77.1"
 
@@ -173,6 +181,7 @@ int  wifi_ap_start(const char *ssid, const char *password, uint8_t channel);
 void wifi_ap_stop(void);
 bool wifi_ap_is_up(void);
 int  wifi_ap_clients(void);   /* computers joined now */
+#endif /* PICOOS_WIFI_AP_ENABLE */
 
 /* --- Multicast UDP -------------------------------------------------------
  *

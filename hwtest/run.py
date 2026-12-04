@@ -15,6 +15,7 @@ Usage
   python3 hwtest/run.py --list              # list tests and exit
   python3 hwtest/run.py -v                  # show device output live
   python3 hwtest/run.py --slow              # include slow tests (scantest, ~75 s)
+  HWTEST_SSID=name HWTEST_PASSWORD=pw python3 hwtest/run.py   # also join a network
 
 Build the kits first (./build, or ./build wifi).  Close any console.py on
 the port: the runner opens it exclusively.  The full device log goes to
@@ -48,6 +49,8 @@ def kit_features(board: str, variant: str) -> set:
     f = set()
     if board.endswith("w"):
         f |= {"wifi", "bt"}
+        if (board, variant) != ("picow", "D2"):   # PICOOS_WIFI_AP default
+            f.add("ap")
     if variant in ("D", "D2"):
         f |= {"display", "led"}
     return f
@@ -129,6 +132,8 @@ def main() -> int:
                   variant=variant, features=kit_features(board, variant))
     if args.slow:
         ctx.features.add("slow")
+    if "wifi" in ctx.features and os.environ.get("HWTEST_SSID"):
+        ctx.features.add("network")
 
     try:
         if kit:

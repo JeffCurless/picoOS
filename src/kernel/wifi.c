@@ -16,7 +16,12 @@
 
 #include "kernel/arch.h"
 #include "kernel/wifi.h"
+#ifdef PICOOS_WIFI_AP_ENABLE
 #include "kernel/netcon.h"
+#define WIFI_AP_HELP  "|ap"
+#else
+#define WIFI_AP_HELP  ""
+#endif
 #include "kernel/scanbuf.h"
 #include "kernel/sync.h"
 #include "kernel/task.h"
@@ -45,7 +50,8 @@
  * context lock (cyw43_arch_lwip_begin/end), which defers the callback until
  * the lock is released.  The lock's owner is the core, not the thread, so it
  * does not order two threads on the same core against each other. */
-static volatile wifi_state_t  g_state      = WIFI_STATE_DOWN;
+static volatile wifi_state_t  g_state      = WIFI_STATE_DOWN;   /* the link; never SCANNING */
+static volatile bool          g_scanning   = false;             /* one-shot scan running    */
 static wifi_scan_result_t     g_scan[WIFI_MAX_SCAN_RESULTS];
 static volatile int           g_scan_count = 0;
 static volatile bool          g_scan_done  = false;
@@ -263,7 +269,13 @@ static int scan_result_cb(void *env, const cyw43_ev_scan_result_t *r)
 }
 
 /* ---- public API ---------------------------------------------------------- */
-wifi_state_t wifi_get_state(void) { return g_state; }
+/* A scan does not end a connection, so it must not hide one either. */
+wifi_state_t wifi_get_state(void)
+{
+    wifi_state_t s = g_state;
+    bool linked = (s == WIFI_STATE_UP || s == WIFI_STATE_CONNECTING);
+    return (g_scanning && !linked) ? WIFI_STATE_SCANNING : s;
+}
 
 int wifi_scan(void)
 {
@@ -282,19 +294,23 @@ int wifi_scan(void)
     g_pass_cont  = false;
     int rc = cyw43_wifi_scan(&cyw43_state, &opts, NULL, scan_result_cb);
 
-    /* Enter SCANNING only once the scan is active, so wifi-poll never sees
-     * SCANNING with no scan running and reports it done too early. */
-    g_state = (rc == 0) ? WIFI_STATE_SCANNING : WIFI_STATE_DOWN;
+    /* Set only once the scan is active, so wifi-poll never sees it with no
+     * scan running and reports it done too early. */
+    g_scanning = (rc == 0);
+    if (g_state == WIFI_STATE_ERROR) g_state = WIFI_STATE_DOWN;
     wifi_lwip_end();
     return rc;
 }
 
 int wifi_connect(const char *ssid, const char *password)
 {
+    /* The driver copies the name into a 32-byte field without checking. */
+    size_t ssid_len = (ssid != NULL) ? strlen(ssid) : 0u;
+    if (ssid_len < 1u || ssid_len > WIFI_SSID_MAX) return WIFI_ERR_ARG;
+
     g_state = WIFI_STATE_CONNECTING;
     uint32_t auth = (password && *password) ? CYW43_AUTH_WPA2_AES_PSK
                                              : CYW43_AUTH_OPEN;
-    size_t ssid_len = strlen(ssid);
     size_t key_len  = (password && *password) ? strlen(password) : 0;
 
     /* The CYW43 chip occasionally returns CYW43_LINK_BADAUTH (-3) on the
@@ -491,7 +507,7 @@ int wifi_scan_start(wifi_scan_cb_t cb, void *ctx)
     wifi_lwip_begin();
     /* A one-shot scan owns the radio until it finishes.  A continuous pass
      * left over from an earlier stop is fine: it runs into the new lists. */
-    if (g_state == WIFI_STATE_SCANNING ||
+    if (g_scanning ||
         (cyw43_wifi_scan_active(&cyw43_state) && !g_pass_cont)) {
         wifi_lwip_end();
         kmutex_unlock(&g_cont_lock);
@@ -790,11 +806,10 @@ static void wifi_poll_thread(void *arg)
         cyw43_arch_poll();
 
         wifi_lwip_begin();
-        /* If scan was active and is now done, update state. */
-        if (g_state == WIFI_STATE_SCANNING &&
-            !cyw43_wifi_scan_active(&cyw43_state)) {
+        /* A one-shot scan was running and is now done. */
+        if (g_scanning && !cyw43_wifi_scan_active(&cyw43_state)) {
+            g_scanning  = false;
             g_scan_done = true;
-            g_state = WIFI_STATE_DOWN;
         }
         /* Detect unexpected link drop when connected. */
         if (g_state == WIFI_STATE_UP &&
@@ -830,7 +845,7 @@ static int cmd_wifi(int argc, char **argv)
     const char *sub = (argc >= 2) ? argv[1] : "status";
 
     if (strcmp(sub, "status") == 0) {
-        shell_print("WiFi state: %s%s\r\n", state_str(g_state),
+        shell_print("WiFi state: %s%s\r\n", state_str(wifi_get_state()),
                     g_cont ? " (continuous scan on)" : "");
         if (g_state == WIFI_STATE_UP) {
             shell_print("IP address: %s\r\n", wifi_get_ip_str());
@@ -853,7 +868,6 @@ static int cmd_wifi(int argc, char **argv)
         for (int t = 0; !g_scan_done && t < 100; t++)
             sys_sleep(100);
         if (!g_scan_done) {
-            g_state = WIFI_STATE_DOWN;
             shell_print("Scan timed out\r\n");
             return -1;
         }
@@ -910,6 +924,11 @@ static int cmd_wifi(int argc, char **argv)
             shell_print("Usage: wifi connect <ssid> [password]\r\n");
             return -1;
         }
+        if (strlen(argv[2]) > WIFI_SSID_MAX) {
+            shell_print("Network name too long (max %u characters)\r\n",
+                        (unsigned)WIFI_SSID_MAX);
+            return -1;
+        }
         const char *pw = (argc >= 4) ? argv[3] : "";
         shell_print("Connecting to \"%s\"...\r\n", argv[2]);
         int rc = wifi_connect(argv[2], pw);
@@ -927,6 +946,7 @@ static int cmd_wifi(int argc, char **argv)
         return 0;
     }
 
+#ifdef PICOOS_WIFI_AP_ENABLE
     if (strcmp(sub, "ap") == 0) {
         if (argc >= 3 && strcmp(argv[2], "off") == 0) {
             netcon_stop();
@@ -954,12 +974,15 @@ static int cmd_wifi(int argc, char **argv)
 
     shell_print("Usage: wifi [status|scan|watch [n]|connect <ssid> [pw]|disconnect|\r\n"
                 "             ap [<ssid> <password> [channel]|off]]\r\n");
+#else
+    shell_print("Usage: wifi [status|scan|watch [n]|connect <ssid> [pw]|disconnect]\r\n");
+#endif
     return -1;
 }
 
 static const shell_cmd_t wifi_cmd = {
     "wifi",
-    "wifi [status|scan|watch [n]|connect <ssid> [pw]|disconnect|ap]",
+    "wifi [status|scan|watch [n]|connect <ssid> [pw]|disconnect" WIFI_AP_HELP "]",
     cmd_wifi
 };
 

@@ -699,6 +699,8 @@ int rc = wifi_connect("MyNetwork", "password");  // rc == 0 on success
 // Connect to an open AP
 int rc = wifi_connect("OpenNetwork", "");
 
+// A name that is not 1 to WIFI_SSID_MAX (32) characters: WIFI_ERR_ARG
+
 // Disconnect
 wifi_disconnect();
 
@@ -712,7 +714,7 @@ wifi_get_mac(mac);                               // 0 on success
 | Value | Meaning |
 |-------|---------|
 | `WIFI_STATE_DOWN` | Radio initialised, no AP association |
-| `WIFI_STATE_SCANNING` | Background scan in progress |
+| `WIFI_STATE_SCANNING` | One-shot scan in progress, with no link. A scan while connected or connecting leaves those states as they are |
 | `WIFI_STATE_CONNECTING` | Association attempt in progress |
 | `WIFI_STATE_UP` | Associated and link is up |
 | `WIFI_STATE_ERROR` | Last operation failed or link dropped unexpectedly |
@@ -809,7 +811,10 @@ One subscriber at a time.  Continuous mode and one-shot `wifi_scan()` refuse eac
 with `WIFI_ERR_BUSY`.  If the subscriber's process exits, the `wifi-poll` thread stops
 the scan by itself.  Scanning while connected works but takes airtime from traffic.
 
-**The board's own network (access point).**  `wifi_ap_start()` makes a WPA2 network that
+**The board's own network (access point).**  Only in builds with
+`PICOOS_WIFI_AP_ENABLE`, which the CMake option `PICOOS_WIFI_AP` controls: by default all
+WiFi boards except Pico W + Display Pack 2.  Code that must build without it tests
+`#ifdef PICOOS_WIFI_AP_ENABLE`.  `wifi_ap_start()` makes a WPA2 network that
 computers join directly, with no router.  The board is at `WIFI_AP_IP_STR`
 (192.168.77.1) and gives out addresses with a small DHCP server (`kernel/dhcpd.c`).  It
 sends no gateway or DNS server, so a computer that is also wired keeps its internet.
@@ -821,7 +826,7 @@ sends no gateway or DNS server, so a computer that is also wired keeps its inter
 | `wifi_ap_is_up()` | `true` while it is on |
 | `wifi_ap_clients()` | Number of computers joined |
 
-**The shell over WiFi** (`kernel/netcon.h`).  `netcon_start()` listens on TCP port 7777 of
+**The shell over WiFi** (`kernel/netcon.h`, same option).  `netcon_start()` listens on TCP port 7777 of
 that network, and `netcon_stop()` ends it.  It is a second console beside USB: output goes
 to both, and both can type.  There is no log-in, so the network's password is the only
 protection.  One computer can connect at a time.  Printing never waits for the network: if

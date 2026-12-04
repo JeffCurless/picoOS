@@ -30,7 +30,7 @@
  * spinlocks, since all the claimable ones are taken (docs/locking.md).
  */
 
-#ifdef PICOOS_WIFI_ENABLE
+#ifdef PICOOS_WIFI_AP_ENABLE
 
 #include "netcon.h"
 #include "arch.h"
@@ -361,4 +361,4 @@ bool netcon_connected(void)
     return s_connected;
 }
 
-#endif /* PICOOS_WIFI_ENABLE */
+#endif /* PICOOS_WIFI_AP_ENABLE */

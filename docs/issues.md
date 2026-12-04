@@ -1,7 +1,8 @@
 # picoOS Outstanding Issues
 
 Known bugs and loose ends in picoOS, as of v0.5.3 (2026-11-19). Every entry was
-checked against the code at that version.
+checked against the code at that version. #47 to #54 came from a review of
+v0.6.2 (2026-12-04).
 
 This is a different list from [imperfections.md](imperfections.md). An
 imperfection is a deliberate simplification left for students to improve. An
@@ -11,7 +12,7 @@ entries are both, and say so.
 ## How this list works
 
 - **Numbers are permanent.** An issue keeps its number for life, and a number
-  is never reused. New issues take the next free number (**#47**).
+  is never reused. New issues take the next free number (**#55**).
 - **Severity:** *medium* means a user can hit it and it loses work or
   resources; *low* means narrow, cosmetic, or only reachable in unusual
   setups.
@@ -29,6 +30,10 @@ entries are both, and say so.
 | 13 | Medium | sync | L2 ignored waiter-pool failure, L3 same-stripe nesting deadlock, L4 `spinlock_init` panic |
 | 45 | Medium | console | USB stops while a thread that is printing is starved by busy ones |
 | 27 | Low–medium | kernel | A kill can hit an unrelated thread that reused a freed slot |
+| 51 | Low | RAM | `mem_report.py` overstates free SRAM by 8 KB; smaller RAM savings left |
+| 52 | Low | wifi | DHCP server gives away an address in use, and offers a declined one again |
+| 53 | Low | wifi | WiFi console: unfinished input passes to the next computer; a reset board is not noticed |
+| 54 | Low | tools | Smaller faults in `console.py`, `mem_report.py`, `mkimage.py` and `hwtest/pico.py` |
 | 16 | Low | devices | `/dev/gpio` ioctls do not check the pin or the argument |
 | 19 | Low | apps | Two `pi` runs at once share the same static state |
 | 20 | Low | sync | L5 no owner check in `kmutex_unlock`, L6 queue copy with IRQs off, L8 unused functions |
@@ -127,9 +132,75 @@ The shell's `kill`/`killproc` and `SYS_KILL` have the same find-then-kill gap.
 **Fix idea:** snapshot `(pointer, tid)` pairs and have the kill check the TID
 under the lock before acting.
 
+### #51 — `mem_report.py` overstates free SRAM; smaller RAM savings left
+
+**Where:** `tools/mem_report.py`, `src/lwipopts.h`, `src/kernel/netcon.c`.
+
+0.6.0 added 9.3 KB of static RAM to the W builds and left `picow_D2` 11.7 KB of
+C library heap. Since 0.6.3 that variant leaves out the access point, DHCP server
+and WiFi console (`PICOOS_WIFI_AP`) and has 20.8 KB. Measured on a Pico W, WiFi
+and Bluetooth scanning uses about 620 bytes of it, and it never grew past 5 KB.
+
+What is left:
+
+- `mem_report.py` shows 8 KB more free SRAM than there is. Its FREE includes the
+  two 4 KB scratch banks, which hold the core stacks and are never heap. Report
+  `__StackLimit - __end__` instead. The size in #40 is too high for this reason.
+- `lwipopts.h` says the packet pool takes about 9 KB. It takes 24.5 KB, because
+  each of the 16 buffers holds a full `TCP_MSS`. `PBUF_POOL_SIZE` 8 would save
+  about 12 KB; it needs a test under load.
+- The two 4 KB `netcon.c` rings are there even if the console is never started.
+  They could be allocated in `netcon_start()`.
+
 ---
 
 ## Low
+
+### #52 — DHCP server: addresses in use, and declined ones
+
+**Where:** `choose()` and the `DECLINE` case in `src/kernel/dhcpd.c`.
+
+Reproduced on the PC:
+
+- With all 8 leases taken, a ninth computer gets the address of the one whose
+  last DHCP request is oldest, even if that one is still joined with a 24 h
+  lease. Phones that change their MAC address use leases up.
+- A computer that declines an address because something else uses it is offered
+  the same one again, for ever.
+
+**Fix idea:** take over only leases of computers that are not joined now
+(`cyw43_wifi_ap_get_stas()`), and set a declined address aside.
+
+### #53 — WiFi console: what is left when a connection ends
+
+**Where:** `src/kernel/netcon.c`, `shell_run()` in `src/shell/shell.c`,
+`TcpSerial` in `tools/console.py`.
+
+- If a connection ends in the middle of a line, or of `fs write`, the next
+  computer continues it without seeing it: its first line is joined to the
+  unfinished one, or goes into the file.
+- `console.py --host` does not notice that the board was reset or switched off
+  until something is typed, because it does not use TCP keepalive.
+- No test sends data over the WiFi console. `test_access_point` only starts and
+  stops it.
+
+### #54 — Smaller faults in the Python tools
+
+- `console.py`: `ser.flush()` raises `termios.error`, which is not caught, if the
+  board goes away while a key is being sent. The console ends instead of
+  reconnecting. `hwtest/pico.py` `_write()` has the same gap, which can end a
+  whole test run.
+- `console.py --log` records both the typed characters and their echo, so
+  commands appear doubled. With `--upload` it records nothing.
+- `console.py --host` says nothing while it cannot connect, whatever the reason.
+- `console.py`: a character of several bytes that is split between two reads
+  shows as replacement characters.
+- `mem_report.py`: the default map path is under `build/`, which is a script, so
+  it always fails without an argument (README shows that use). Flash is given
+  as a share of the whole chip, but firmware must end before the filesystem at
+  1 MB, and nothing in the build checks that.
+- `mkimage.py`: an image file name with a non-ASCII character fails with
+  `UnicodeEncodeError`.
 
 ### #16 / #32 — `/dev/gpio` checks nothing and initialises nothing
 
@@ -326,6 +397,10 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
+| 50 | `console.py --upload` could run the file as shell commands or store it altered, and reported success | 0.6.3 | |
+| 49 | A one-shot scan while connected left the WiFi state "down" | 0.6.3 | |
+| 48 | The WiFi console could not start again for 2 minutes after it turned a computer away | 0.6.3 | |
+| 47 | `wifi connect` with a name over 32 characters overwrote driver memory | 0.6.3 | |
 | 44 | Console output was lost, and USB output could stall, when a thread was preempted while printing | 0.6.2 | f8e0c51 |
 | 43 | A thread that woke during a flash erase could preempt the writer before the SDK released core 1, which stayed halted meanwhile | 0.6.1 | 27bba4e |
 | 42 | `CURRENT_TCB` gave the other core's thread if the caller was moved while reading it. `wifi_lwip_begin()` could then pin the wrong thread and hold the WiFi lock for ever | 0.6.0 | 71efe8a |

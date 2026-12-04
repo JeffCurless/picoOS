@@ -135,6 +135,7 @@ The display and LED drivers are **enabled by default** but can be turned off whe
 | `PICOOS_LED_ENABLE` | `ON` | Compile the RGB LED driver; mount `/dev/led` |
 | `PICOOS_LED_SHELL` | `ON` | Register the `led` shell command (requires `PICOOS_LED_ENABLE`) |
 | `PICOOS_BT_ENABLE` | `ON` | Compile Bluetooth scanning support; auto-disabled on boards without CYW43 |
+| `PICOOS_WIFI_AP` | empty | Compile the access point, DHCP server and WiFi console; empty = on for WiFi boards except Pico W + Display Pack 2 |
 | `PICOOS_INCLUDE_DEMO_APPS` | `ON` | Compile the built-in demo apps and their `app_table[]`; set `OFF` when providing custom apps via `PICOOS_APP_SOURCES` |
 | `PICOOS_LOCK_DEBUG` | `OFF` | Deadlock detection: blocking locks time out after `PICOOS_LOCK_TIMEOUT_MS` (5000) and print diagnostics |
 | `PICOOS_SCAN_RACE_INJECT` | `OFF` | **Test only.** Re-opens the scan-buffer race so `scantest` can show it failing; images get an `_INJ` suffix |
@@ -382,7 +383,7 @@ Connects to the Pico over USB serial:
 - Auto-detection of the Pico by USB VID:PID (`2E8A:000A` RP2040, `2E8A:0009` RP2350)
 - Interactive shell in raw terminal mode (local echo disabled; Pico echoes instead)
 - `--log FILE` — tee all output to a log file
-- `--upload FILE DEST` — transfer a file using the `fs write` shell command
+- `--upload FILE DEST` — transfer a text file using the `fs write` shell command (plain ASCII without tabs, lines up to 127 characters, 4096 bytes in all). Exit status 0 means the board stored every byte
 - `--list-ports` — list available serial ports
 
 ```bash

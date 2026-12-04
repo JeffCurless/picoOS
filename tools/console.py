@@ -10,7 +10,8 @@ Usage
   python3 console.py --port /dev/ttyACM0   # use a specific port
   python3 console.py --baud 115200         # override baud rate (default 115200)
   python3 console.py --log output.log      # tee all console output to a file
-  python3 console.py --upload FILE DEST    # upload a file to the Pico filesystem
+  python3 console.py --upload FILE DEST    # upload a text file to the Pico filesystem
+                                           # (exit status 0 = stored, 1 = not)
   python3 console.py --help
 
 Key bindings (interactive mode)
@@ -26,6 +27,7 @@ Dependencies
 import argparse
 import sys
 import os
+import re
 import select
 import socket
 import threading
@@ -341,66 +343,141 @@ def interactive_mode(port: "str | None", baud: int, tee: "Tee | None",
 # Upload mode
 # ---------------------------------------------------------------------------
 
-def _send_line(ser: serial.Serial, line: str, echo_wait: float = 0.05):
-    """Send a line to the Pico and wait briefly for it to be processed."""
-    ser.write(line.encode("utf-8"))
-    ser.flush()
-    time.sleep(echo_wait)
+PROMPT       = "pico> "
+LINE_MAX     = 127      # SHELL_LINE_MAX - 1: the shell ignores the rest
+NAME_MAX     = 15       # FS_NAME_MAX - 1
+FILE_MAX     = 4096     # FS_MAX_FILE_DATA
+STEP_TIMEOUT = 10.0     # seconds for one answer from the shell
 
 
-def upload_file(ser: serial.Serial, local_path: str, remote_name: str):
-    """Upload a local text file to the Pico filesystem.
+class UploadError(Exception):
+    """The upload cannot start, or the board did not answer as expected."""
 
-    Uses 'fs write <filename>' in interactive multi-line mode: each line of
-    the local file is sent individually, terminated by a '.' sentinel line.
-    """
-    if not os.path.isfile(local_path):
-        print(f"[upload] ERROR: '{local_path}' is not a file.")
-        return False
 
-    with open(local_path, "rb") as f:
-        content = f.read()
-
+def _upload_lines(content: bytes, remote_name: str) -> "list[str]":
+    """Check that the shell can store this file unchanged, and split it into
+    lines.  The shell drops what it cannot take without saying so."""
+    if not 1 <= len(remote_name) <= NAME_MAX or \
+            not all("!" <= c <= "~" for c in remote_name):
+        raise UploadError(f"the name '{remote_name}' must be 1-{NAME_MAX} "
+                          "plain characters, with no spaces")
     try:
-        text = content.decode("utf-8")
-    except UnicodeDecodeError:
-        print("[upload] ERROR: file contains non-UTF-8 data. "
-              "Only text files are supported.")
-        return False
+        text = content.decode("ascii")
+    except UnicodeDecodeError as e:
+        n = content.count(b"\n", 0, e.start) + 1
+        raise UploadError(f"line {n}: only plain ASCII text can be uploaded") from e
 
+    lines = text.replace("\r\n", "\n").split("\n")
+    if lines[-1] == "":
+        lines.pop()             # the newline that ends the last line
+    for n, line in enumerate(lines, 1):
+        if "\t" in line:
+            raise UploadError(f"line {n}: has a tab, which the shell drops; use spaces")
+        if not all(" " <= c <= "~" for c in line):
+            raise UploadError(f"line {n}: has a control character")
+        if len(line) > LINE_MAX:
+            raise UploadError(f"line {n}: is {len(line)} characters long; "
+                              f"the most is {LINE_MAX}")
+        if line == ".":
+            raise UploadError(f"line {n}: a '.' alone ends the file on the board")
+    size = sum(len(line) + 1 for line in lines)
+    if size > FILE_MAX:
+        raise UploadError(f"the file needs {size} bytes; the most is {FILE_MAX}")
+    return lines
+
+
+class _Shell:
+    """Sends lines to the shell, each only after the answer to the last one."""
+
+    def __init__(self, ser):
+        self.ser = ser
+        self.buf = ""           # received, not used yet (no CRs)
+
+    def send(self, text: str):
+        self.ser.write(text.encode("ascii"))
+        self.ser.flush()
+
+    def wait(self, pattern: str, what: str, timeout: float = STEP_TIMEOUT) -> re.Match:
+        """Wait for pattern; drop everything up to its end."""
+        deadline = time.monotonic() + timeout
+        while True:
+            m = re.search(pattern, self.buf)
+            if m:
+                self.buf = self.buf[m.end():]
+                return m
+            if time.monotonic() >= deadline:
+                raise UploadError(f"no answer from the shell ({what})")
+            data = self.ser.read(self.ser.in_waiting or 1)
+            self.buf += data.decode("utf-8", errors="replace").replace("\r", "")
+
+    def sync(self):
+        """Get to an idle prompt.  Erase what may be half typed, then send a
+        word that is no command: its error shows that the shell, and not an
+        app or an unfinished `fs write`, reads what we send."""
+        for attempt in range(5):        # the board may still be starting
+            word = f"upload{os.getpid()}-{attempt}"
+            self.send("\b" * LINE_MAX + word + "\r")
+            try:
+                self.wait(rf"Unknown command: '{word}'[^\n]*\n(?:.*\n)*?{PROMPT}",
+                          "is it at the pico> prompt?", 2.0)
+                return
+            except UploadError:
+                if attempt == 4:
+                    raise
+
+
+def _upload(sh: _Shell, lines: "list[str]", name: str) -> int:
+    """Write the file and return its size as the board reports it."""
+    sh.sync()
+    sh.send(f"fs write {name}\r")
+    # A line that starts with "> " asks for text.  "pico> " instead means that
+    # fs write has ended: text sent now would run as commands.
+    answer = rf"\n((?:.*\n)*?)(> |{PROMPT})"
+    m = sh.wait(answer, "fs write")
+    open_ = m.group(2) == "> "
+    try:
+        for n, line in enumerate(lines, 1):
+            if not open_:
+                break
+            sh.send(line + "\r")
+            m = sh.wait(answer, f"line {n}")
+            open_ = m.group(2) == "> "
+        if not open_:
+            raise UploadError("the board refused: " + (m.group(1).strip() or "fs write ended"))
+        sh.send(".\r")
+        open_ = False
+        m = sh.wait(answer, "end of file")
+    finally:
+        if open_:                       # Ctrl-C or no answer: close the file
+            try:
+                sh.send("\b" * LINE_MAX + ".\r")
+            except (serial.SerialException, termios.error, OSError):
+                pass
+    wrote = re.search(r"fs write: wrote (\d+) bytes", m.group(1))
+    if not wrote:
+        raise UploadError("the board could not save it: " + m.group(1).strip())
+    return int(wrote.group(1))
+
+
+def upload_file(ser: serial.Serial, local_path: str, remote_name: str) -> bool:
+    """Upload a local text file to the Pico filesystem with `fs write`.
+    Returns True only if the board reports that it stored every byte."""
     remote_name = os.path.basename(remote_name)
-    # FS_NAME_MAX is 16 including the NUL.  A longer name is refused, and
-    # every line sent after the failed 'fs write' would run as a command.
-    if not 1 <= len(remote_name) <= 15:
-        print(f"[upload] ERROR: '{remote_name}' must be 1-15 characters.")
+    try:
+        with open(local_path, "rb") as f:
+            lines = _upload_lines(f.read(), remote_name)
+        size = sum(len(line) + 1 for line in lines)
+        print(f"[upload] Uploading '{local_path}' -> '{remote_name}' "
+              f"({len(lines)} lines, {size} bytes)...")
+        stored = _upload(_Shell(ser), lines, remote_name)
+        if stored != size:
+            raise UploadError(f"the board stored {stored} bytes, not {size}")
+    except (UploadError, OSError, termios.error) as e:   # SerialException is an OSError
+        print(f"[upload] ERROR: {e}")
         return False
-    lines = text.splitlines()
-
-    print(f"[upload] Uploading '{local_path}' -> '{remote_name}' "
-          f"({len(lines)} lines, {len(text)} bytes)...")
-
-    # Enter multi-line write mode.
-    # Use bare \r (not \r\n): the Pico shell terminates lines on \r, and a
-    # trailing \n would be read as an extra empty line by shell_readline,
-    # inserting a blank line between every real line in the stored file.
-    _send_line(ser, f"fs write {remote_name}\r", echo_wait=0.1)
-
-    for line in lines:
-        # Guard against a lone '.' which would be misinterpreted as the sentinel.
-        if line.strip() == ".":
-            line = ". "
-        _send_line(ser, f"{line}\r")
-
-    # Send sentinel to close the file.
-    _send_line(ser, ".\r", echo_wait=0.3)
-
-    # Collect and display the Pico's response.
-    waiting = ser.in_waiting
-    if waiting > 0:
-        response = ser.read(waiting).decode("utf-8", errors="replace")
-        sys.stdout.write(response)
-        sys.stdout.flush()
-
+    except KeyboardInterrupt:
+        print("\n[upload] Stopped: the file on the board is incomplete.")
+        return False
     print("[upload] Done.")
     return True
 
@@ -524,7 +601,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 # Entry point
 # ---------------------------------------------------------------------------
 
-def main():
+def main() -> int:
     parser = build_arg_parser()
     args = parser.parse_args()
     if args.host:
@@ -534,7 +611,7 @@ def main():
 
     if args.list_ports:
         list_serial_ports()
-        return
+        return 0
 
     tee = None
     if args.log:
@@ -547,7 +624,7 @@ def main():
             print_device_info(ser.port)
             try:
                 local_file, remote_name = args.upload
-                upload_file(ser, local_file, remote_name)
+                return 0 if upload_file(ser, local_file, remote_name) else 1
             finally:
                 ser.close()
         else:
@@ -555,7 +632,8 @@ def main():
     finally:
         if tee:
             tee.close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

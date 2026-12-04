@@ -32,7 +32,7 @@
 /* -------------------------------------------------------------------------
  * Version — defined by CMakeLists.txt via target_compile_definitions
  * ------------------------------------------------------------------------- */
-#ifdef PICOOS_WIFI_ENABLE
+#ifdef PICOOS_WIFI_AP_ENABLE
 #  include "../kernel/netcon.h"
 #  define NETCON_CONNECTED()  netcon_connected()
 #else
@@ -775,6 +775,11 @@ static int cmd_info(int argc, char **argv)
     }
 #ifdef PICOOS_WIFI_ENABLE
     shell_print("WiFi      : CYW43 (enabled)\r\n");
+#ifdef PICOOS_WIFI_AP_ENABLE
+    shell_print("WiFi AP   : included\r\n");
+#else
+    shell_print("WiFi AP   : not in this build\r\n");
+#endif
 #endif
 #ifdef PICOOS_BT_ENABLE
     shell_print("Bluetooth : CYW43 (enabled)\r\n");

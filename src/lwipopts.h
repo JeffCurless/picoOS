@@ -63,6 +63,9 @@
 #define TCP_SND_BUF                 (4 * TCP_MSS)
 #define TCP_SND_QUEUELEN            ((2 * (TCP_SND_BUF) + (TCP_MSS - 1)) / (TCP_MSS))
 #define MEMP_NUM_TCP_SEG            16
+#define SO_REUSE                    1       /* without it SOF_REUSEADDR does nothing, and
+                                             * netcon cannot listen again for 2 minutes
+                                             * after it closed a connection (TIME_WAIT) */
 #define LWIP_TCP_KEEPALIVE          1       /* netcon: notice a vanished computer */
 #define MEMP_NUM_UDP_PCB            6       /* DHCP client and server, 2 multicast */
 

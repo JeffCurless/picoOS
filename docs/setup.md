@@ -248,6 +248,7 @@ cmake -B builds/pico -DPICO_SDK_PATH="$HOME/pico-sdk" -DPICO_BOARD=pico \
 | `PICOOS_LED_ENABLE` | ON | RGB LED driver + `/dev/led` |
 | `PICOOS_LED_SHELL` | ON | `led` shell command |
 | `PICOOS_BT_ENABLE` | ON | Bluetooth scanning on pico_w / pico2_w; ignored on boards without a CYW43 |
+| `PICOOS_WIFI_AP` | empty | The board's own WiFi network: access point, DHCP server and WiFi console (`wifi ap`). About 9 KB of SRAM and 6 KB of flash. Empty = ON for every WiFi board except Pico W + Display Pack 2; set ON or OFF to override |
 | `PICOOS_INCLUDE_DEMO_APPS` | ON | Built-in apps (`producer`, `consumer`, `sensor`, `pi`, `hwtest`, plus `scantest` on WiFi boards); set `OFF` to supply your own app table |
 | `PICOOS_LOCK_DEBUG` | OFF | Deadlock detection for blocking locks (timeout `PICOOS_LOCK_TIMEOUT_MS`, default 5000) — see [testing.md](testing.md) |
 | `PICOOS_SCAN_RACE_INJECT` | OFF | **Test only** — re-opens the scan-buffer race for `scantest`; never flash these images for normal use |
@@ -406,7 +407,7 @@ Useful flags:
 ```bash
 python3 tools/console.py --port /dev/ttyACM0   # force a specific port
 python3 tools/console.py --log session.log      # save all output to a file
-python3 tools/console.py --upload myfile.txt myfile.txt   # upload a file (names ≤ 15 chars, no directories)
+python3 tools/console.py --upload myfile.txt myfile.txt   # upload an ASCII text file ≤ 4096 bytes (names ≤ 15 chars, no spaces or directories)
 python3 tools/console.py --host 192.168.77.1    # over the board's own WiFi (shell: wifi ap)
 python3 tools/console.py --list-ports           # show available serial ports
 ```

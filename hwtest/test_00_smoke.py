@@ -1,5 +1,6 @@
 """Smoke tests: the board runs the flashed kit and the shell answers."""
 
+import os
 import re
 
 from harness import check, requires
@@ -52,6 +53,33 @@ def test_wifi_status(ctx):
 
 
 @requires("wifi")
+def test_connect_refuses_long_name(ctx):
+    """#47: a name over 32 characters used to overwrite the driver's memory."""
+    p = ctx.pico
+    for n in (33, 100):
+        check("too long" in p.cmd("wifi connect " + "n" * n), f"{n} characters are refused")
+    check("WiFi state: down" in p.cmd("wifi status"), "nothing was started")
+    out = p.cmd("wifi scan", timeout=20.0)
+    check("SSID" in out or "No networks" in out, f"the radio still works: {out!r}")
+
+
+@requires("network")
+def test_scan_keeps_connection(ctx):
+    """#49: a one-shot scan must not report a working connection as down.
+    Set HWTEST_SSID and HWTEST_PASSWORD to run it; the device log shows them."""
+    p = ctx.pico
+    out = p.cmd(f"wifi connect {os.environ['HWTEST_SSID']} "
+                f"{os.environ.get('HWTEST_PASSWORD', '')}", timeout=45.0)
+    check("Connected" in out, "joins the network")
+    try:
+        p.cmd("wifi scan", timeout=20.0)
+        out = p.cmd("wifi status")
+        check("WiFi state: up" in out, f"still up after a scan: {out!r}")
+    finally:
+        p.cmd("wifi disconnect")
+
+
+@requires("ap")
 def test_access_point(ctx):
     """The board's own network starts, restarts on new settings, and stops."""
     p = ctx.pico

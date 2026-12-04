@@ -19,7 +19,7 @@
  * DHCP, so a computer that joins gets an address without any set-up.
  */
 
-#ifdef PICOOS_WIFI_ENABLE
+#ifdef PICOOS_WIFI_AP_ENABLE
 
 #include "wifi.h"
 #include "arch.h"
@@ -147,4 +147,4 @@ int wifi_ap_clients(void)
     return n;
 }
 
-#endif /* PICOOS_WIFI_ENABLE */
+#endif /* PICOOS_WIFI_AP_ENABLE */
