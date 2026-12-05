@@ -24,7 +24,10 @@ optional Bluetooth scanning support.
   See [locking.md](locking.md).
 - On RP2350 (Cortex-M33) the hardware FPU is present. picoOS saves/restores
   `EXC_RETURN` per-thread in `tcb_t.exc_return` so the correct exception frame size
-  (basic 8-word or extended 26-word FP frame) is used on every context switch.
+  (basic 8-word or extended 26-word FP frame) is used on every context switch, and
+  `s16`–`s31` for a thread that has used the FPU. Any thread may use floats. Being
+  switched out then takes 200 bytes of its stack instead of 64. The compiler may use
+  FPU registers in code without floats too, so allow for this on every RP2350 stack.
 
 ### Which functions to use
 

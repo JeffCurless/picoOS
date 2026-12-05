@@ -1294,6 +1294,109 @@ static void mode_locks(void)
 }
 
 /* =========================================================================
+ * fpu (#57) — a thread's FPU registers survive context switches and changes
+ * of core.  Four threads, which is enough to keep both cores switching, fill
+ * s0-s31 with values of their own, spin, and look whether they are still there.
+ * Above them, threads that use the FPU are created and end all the time, so
+ * stacks are reused.  The RP2040 has no FPU: there only the spinning is left.
+ * ========================================================================= */
+#define FP_THREADS  4u
+#define FP_REGS     32u
+#define FP_MS       4000u
+#define FP_SPIN     20000u          /* about 0.3 ms */
+
+static volatile bool     fp_quit;
+static volatile uint32_t fp_rounds[FP_THREADS], fp_bad[FP_THREADS], fp_moves[FP_THREADS];
+static volatile bool     fp_done[FP_THREADS];
+static volatile uint32_t fp_short_ended;
+
+static void fp_hold(const uint32_t *in, uint32_t *out, uint32_t spin)
+{
+#if defined(__ARM_FP)
+    __asm volatile(
+        "vldmia %[in], {s0-s31}   \n"
+        "1: subs %[n], %[n], #1   \n"
+        "bne    1b                \n"
+        "vstmia %[out], {s0-s31}  \n"
+        : [n] "+r" (spin)
+        : [in] "r" (in), [out] "r" (out)
+        : "cc", "memory",
+          "s0",  "s1",  "s2",  "s3",  "s4",  "s5",  "s6",  "s7",
+          "s8",  "s9",  "s10", "s11", "s12", "s13", "s14", "s15",
+          "s16", "s17", "s18", "s19", "s20", "s21", "s22", "s23",
+          "s24", "s25", "s26", "s27", "s28", "s29", "s30", "s31");
+#else
+    for (volatile uint32_t n = spin / 8u; n > 0u; n--) { }
+    memcpy(out, in, FP_REGS * sizeof(uint32_t));
+#endif
+}
+
+static void fp_keeper(void *arg)
+{
+    uint32_t me = (uint32_t)(uintptr_t)arg;
+    uint32_t in[FP_REGS], out[FP_REGS];
+    int      core = sys_getcore();
+    for (uint32_t round = 0u; !fp_quit; round++) {
+        for (uint32_t i = 0u; i < FP_REGS; i++) {
+            in[i] = 0x40000000u + (me << 20) + ((round & 0xFFFu) << 8) + i;
+        }
+        fp_hold(in, out, FP_SPIN);
+        if (memcmp(in, out, sizeof(in)) != 0) { fp_bad[me]++; }
+        fp_rounds[me]++;
+        if (sys_getcore() != core) {
+            core = sys_getcore();
+            fp_moves[me]++;
+        }
+        if ((round & 15u) == me) { sys_sleep(1); }
+    }
+    fp_done[me] = true;
+}
+
+static void fp_short(void *arg)
+{
+    (void)arg;
+    uint32_t in[FP_REGS] = { 0u }, out[FP_REGS];
+    fp_hold(in, out, 100u);
+    fp_short_ended++;
+}
+
+static void mode_fpu(void)
+{
+    pcb_t   *proc = task_find_process((uint32_t)sys_getpid());
+    uint32_t made = 0u, rounds = 0u, bad = 0u, moves = 0u;
+    bool     all  = true;
+
+    fp_quit = false;
+    fp_short_ended = 0u;
+    for (uint32_t i = 0u; i < FP_THREADS; i++) {
+        fp_rounds[i] = fp_bad[i] = fp_moves[i] = 0u;
+        fp_done[i] = false;
+        wk_start("hwt-fpu", fp_keeper, (int)i, 5u, THREAD_AFFINITY_ANY);
+    }
+    uint32_t t0 = time_us_32();
+    while (time_us_32() - t0 < FP_MS * 1000u) {
+        if (task_create_thread(proc, "hwt-short", fp_short, NULL, 3u, 1024u) != NULL) {
+            made++;
+        }
+        sys_sleep(2);
+    }
+    fp_quit = true;
+    for (uint32_t i = 0u; i < FP_THREADS; i++) {
+        all = wait_flag(&fp_done[i], 2000u) && all;
+        rounds += fp_rounds[i];
+        bad    += fp_bad[i];
+        moves  += fp_moves[i];
+    }
+    sys_sleep(50);
+    shell_print("[hwtest]   %u rounds, %u wrong, %u changes of core, %u short threads\r\n",
+                (unsigned)rounds, (unsigned)bad, (unsigned)moves, (unsigned)made);
+    check(all, "every thread finished");
+    check(moves > 0u, "the threads did change core");
+    check(bad == 0u, "every register kept its value");
+    check(made > 0u && fp_short_ended == made, "the short threads all ran");
+}
+
+/* =========================================================================
  * Entry point
  * ========================================================================= */
 typedef struct {
@@ -1317,6 +1420,7 @@ static const hwtest_mode_t modes[] = {
     { "current",    mode_current,    true,  "CURRENT_TCB is right while a thread changes core (#42)" },
     { "flash-wake", mode_flash_wake, true,  "core 1 runs again before a woken thread does (#43)" },
     { "locks",      mode_locks,      true,  "spinlocks without limit, event-flag waiters (#13)" },
+    { "fpu",        mode_fpu,        true,  "FPU registers survive context switches (#57)" },
     { "print",      mode_print,      false, "three threads print at once, the host checks (#44)" },
     { "holdmutex",  mode_holdmutex,  false, "hold a mutex for 3 s" },
     { "holdfile",   mode_holdfile,   false, "keep hwt_hold.txt open for writing" },

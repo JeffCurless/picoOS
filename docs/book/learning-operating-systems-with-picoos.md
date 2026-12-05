@@ -730,6 +730,8 @@ On the Cortex-M0+ (RP2040) step 2 is awkward. Its store-multiple instruction can
 
 The M33 has a floating-point unit. A thread that has used it gets a 26-word hardware frame instead of 8. The CPU says which by the value in the link register on entry, called **EXC\_RETURN**. picoOS saves that value per thread in `exc_return`, so it restores each thread with the right frame size.
 
+That frame hides a trap. To save time, the CPU only *reserves* room for the floating-point registers s0–s15. It fills it in later, when the same core next uses the floating-point unit. This is called **lazy stacking**, and it assumes that the stack still belongs to the interrupted thread. In an operating system with two cores it may not: the thread may have moved to the other core, or ended. The late write then lands in a stack that is in use. Until version 0.7.0 picoOS had this bug, and it could stop a core even when no program used a float, because the compiler had used a floating-point register to clear two fields in a TCB. The cure is to save the other half, s16–s31, in step 2 if the thread has used the unit. They must be saved anyway, and as that is a floating-point instruction, it makes the CPU do its late write at once.
+
 <a id="s-5-6"></a>
 ### 5.6 Sleeping
 
