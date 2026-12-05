@@ -1032,7 +1032,8 @@ that network, and `netcon_stop()` ends it.  It is a second console beside USB: o
 to both, and both can type.  There is no log-in, so the network's password is the only
 protection.  One computer can connect at a time.  Printing never waits for the network: if
 the 4 KB buffer fills, output is dropped and `[some output was lost]` is sent.  A computer
-that vanishes is dropped after about 15 s.
+that vanishes is dropped after about 15 s.  The first `netcon_start()` takes 8 KB of
+kernel heap for its buffers, plus a thread's stack, and keeps them.
 
 | Function | Returns |
 |----------|---------|
@@ -1067,6 +1068,9 @@ if (sock >= 0) {
 | `wifi_mcast_open(group, port, cb, ctx)` | Socket handle `>= 0`, or a `WIFI_ERR_*` code |
 | `wifi_mcast_send(sock, data, len)` | `0`, or a `WIFI_ERR_*` code |
 | `wifi_mcast_close(sock)` | — (invalid handles are ignored) |
+
+A datagram that arrives in fragments is put together if it is no larger than about
+5.9 KB (4 fragments). Larger ones are dropped.
 
 | Error | Value | Meaning |
 |-------|-------|---------|
@@ -1487,7 +1491,7 @@ heap for everyone and no record of who owns a block, so what a thread does not f
 it ends, or is killed, is lost until the next reset.  Use these functions, not
 `malloc`/`free`.
 
-Heap size: `HEAP_SIZE` is set per build variant by `PICOOS_HEAP_KB` in `src/CMakeLists.txt`: 128 KB on RP2350, 96 KB on RP2040, 64 KB on pico_w + Display Pack 2. It is shared between dynamic thread stacks and kernel objects.
+Heap size: `HEAP_SIZE` is set per build variant by `PICOOS_HEAP_KB` in `src/CMakeLists.txt`: 128 KB on RP2350, 96 KB on RP2040, 64 KB on pico_w + Display Pack 2. Builds with the access point (`PICOOS_WIFI_AP`) have 8 KB more, which the WiFi console takes when it first starts. It is shared between dynamic thread stacks and kernel objects.
 
 The heap usually runs out before the thread table: 32 threads with `DEFAULT_STACK_SIZE`
 need 64 KB, the whole heap of a pico_w with Display Pack 2. The shell `mem` command shows
@@ -1641,7 +1645,7 @@ Choose it with `task_create_thread_on()`, or set your own with
 | `FS_MAX_FILES` | 64 / 127 | Max files — 64 on RP2040, 127 on RP2350 |
 | `FS_MAX_FILE_DATA` | 4096 | Max bytes per file |
 | `SHELL_MAX_CMDS` | 32 | Max registered shell commands |
-| `HEAP_SIZE` | 128 / 96 / 64 KB | Kernel heap: RP2350 / RP2040 / pico_w + Display Pack 2. CMake `PICOOS_HEAP_KB` |
+| `HEAP_SIZE` | 128 / 96 / 64 KB | Kernel heap: RP2350 / RP2040 / pico_w + Display Pack 2, and 8 KB more with the access point. CMake `PICOOS_HEAP_KB` |
 | `WIFI_MAX_SCAN_RESULTS` | 16 | Max WiFi scan results stored |
 | `BT_MAX_SCAN_RESULTS` | 20 | Max Bluetooth scan results stored |
 | `DISP_WIDTH` | 240 or 320 | Display width — 240 (Display Pack) / 320 (Display Pack 2) |

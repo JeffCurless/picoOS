@@ -1,10 +1,11 @@
 """
-harness.py — what test modules import: check(), requires(), run_device_test(),
-Context
+harness.py — what test modules import: check(), requires(), heap_used(),
+run_device_test(), Context
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -50,6 +51,13 @@ class Context:
 
 
 TestFn = Callable[[Context], None]
+
+
+def heap_used(p: Pico) -> int:
+    """Bytes of the kernel heap in use, from `mem`."""
+    m = re.search(r"Used\s*:\s*(\d+) bytes", p.cmd("mem"))
+    check(m is not None, "mem shows the heap in use")
+    return int(m.group(1)) if m else 0
 
 
 def run_device_test(p: Pico, mode: str, timeout: float = 20.0) -> None:

@@ -877,9 +877,10 @@ On a pico with a Display Pack, the build's linker map (read with `tools/mem_repo
 | Kernel heap: thread stacks + dynamic objects | 96 KB |
 | Display framebuffer | \~32 KB |
 | Filesystem buffers | \~6 KB |
-| TCB/PCB tables, VFS tables, other globals | \~12 KB |
-| Pico SDK and everything else | \~12 KB |
-| Free | \~106 KB |
+| TCB/PCB tables, VFS tables, other globals | \~10 KB |
+| The stacks the two cores start on | 8 KB |
+| Pico SDK and everything else | \~15 KB |
+| Free | \~97 KB |
 
 The C compiler puts every variable in one of four places:
 
@@ -909,7 +910,7 @@ That array runs straight past the bottom of the stack into the heap block below,
 <a id="s-7-5"></a>
 ### 7.5 The heap and kmalloc
 
-The heap is one array — `HEAP_SIZE` bytes, set per board in `src/CMakeLists.txt` (`PICOOS_HEAP_KB`): 128 KB on RP2350, 96 KB on RP2040, 64 KB on a pico_w with Display Pack 2 — divided into **blocks**. Each block starts with a small header:
+The heap is one array — `HEAP_SIZE` bytes, set per board in `src/CMakeLists.txt` (`PICOOS_HEAP_KB`): 128 KB on RP2350, 96 KB on RP2040, 64 KB on a pico_w with Display Pack 2, and 8 KB more in builds with the WiFi access point — divided into **blocks**. Each block starts with a small header:
 
 ```c
 struct heap_block {
@@ -996,7 +997,7 @@ Both cores call `kmalloc()`. If both walked and split the same free block at the
 ### 7.10 Think about it
 
 1. An app gets a 2 KB stack unless its `app_table[]` entry asks for another size, even if `threads` shows it using 600 bytes. The high-water mark only covers paths the thread has run. How would you pick the `stack_size` for an app, and how much margin would you leave?
-2. The pico_w + Display Pack 2 build keeps a 64 KB heap while the other builds get 96 or 128 KB. Run `mem_report.py` on its map: why? What else in SRAM wants the memory the kernel heap does not take?
+2. The pico_w + Display Pack 2 build keeps a 64 KB heap while the other builds get 96 KB or more. Run `mem_report.py` on its map: why? What else in SRAM wants the memory the kernel heap does not take?
 
 <a id="ch-8"></a>
 ## Chapter 8 — Concurrency and Locks
@@ -1908,7 +1909,7 @@ The goal was never a perfect operating system. It was to make each design decisi
 | Priorities | 0 (highest) to 7 | `sched.c` |
 | `TIME_SLICE_MS` | 10 | `sched.c` |
 | SysTick period | 1 ms | `sched.c` |
-| `HEAP_SIZE` | 128 KB (RP2350) / 96 KB (RP2040) / 64 KB (pico_w + Display Pack 2) | `CMakeLists.txt` |
+| `HEAP_SIZE` | 128 KB (RP2350) / 96 KB (RP2040) / 64 KB (pico_w + Display Pack 2); + 8 KB with the access point | `CMakeLists.txt` |
 | Stack sizes | 512 B / 2 KB / 3 KB; minimum 256 B | `task.h` |
 | App stack size | per app, 0 = 2 KB | `app_table[]` in `demo.c` |
 | `MQ_MAX_MSG` × `MQ_MSG_SIZE` | 16 × 64 B | `sync.h` |

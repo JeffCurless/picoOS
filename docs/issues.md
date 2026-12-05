@@ -26,12 +26,10 @@ entries are both, and say so.
 | # | Severity | Area | Issue |
 |---|---|---|---|
 | 45 | Medium | console | USB stops while a thread that is printing is starved by busy ones |
-| 51 | Low | RAM | `mem_report.py` overstates free SRAM by 8 KB; smaller RAM savings left |
 | 52 | Low | wifi | DHCP server gives away an address in use, and offers a declined one again |
 | 53 | Low | wifi | WiFi console: unfinished input passes to the next computer; a reset board is not noticed |
-| 36 | Low | size | Float printf and lwIP asserts still built in |
+| 36 | Low | size | lwIP asserts still built in |
 | 38 | Low | cleanup | Duplicated code in the shell and `sync.c` |
-| 40 | Low | RAM | `scantest` keeps ~13 KB of static buffers when not running |
 | 46 | Low | wifi | About 0.2% of pings to the board's own access point are lost when idle; power saving suspected |
 
 ---
@@ -57,26 +55,6 @@ ended in 1 of 4 rounds on 0.6.1 and in 1 of 29 on 0.6.2.
 (priority ceiling). That needs a scheduler call that moves a thread between ready
 queues under `sched_lock`. A thread printing to a host that does not read spins
 for up to 0.5 s, and would do so at the raised priority.
-
-### #51 — `mem_report.py` overstates free SRAM; smaller RAM savings left
-
-**Where:** `tools/mem_report.py`, `src/lwipopts.h`, `src/kernel/netcon.c`.
-
-0.6.0 added 9.3 KB of static RAM to the W builds and left `picow_D2` 11.7 KB of
-C library heap. Since 0.6.3 that variant leaves out the access point, DHCP server
-and WiFi console (`PICOOS_WIFI_AP`) and has 20.8 KB. Measured on a Pico W, WiFi
-and Bluetooth scanning uses about 620 bytes of it, and it never grew past 5 KB.
-
-What is left:
-
-- `mem_report.py` shows 8 KB more free SRAM than there is. Its FREE includes the
-  two 4 KB scratch banks, which hold the core stacks and are never heap. Report
-  `__StackLimit - __end__` instead. The size in #40 is too high for this reason.
-- `lwipopts.h` says the packet pool takes about 9 KB. It takes 24.5 KB, because
-  each of the 16 buffers holds a full `TCP_MSS`. `PBUF_POOL_SIZE` 8 would save
-  about 12 KB; it needs a test under load.
-- The two 4 KB `netcon.c` rings are there even if the console is never started.
-  They could be allocated in `netcon_start()`.
 
 ---
 
@@ -110,32 +88,26 @@ Reproduced on the PC:
 - No test sends data over the WiFi console. `test_access_point` only starts and
   stops it.
 
-### #36 — Float printf and lwIP asserts still built in
+### #36 — lwIP asserts still built in
 
-**Where:** build configuration (`src/CMakeLists.txt`, `src/lwipopts.h`).
+**Where:** `src/lwipopts.h`.
 
-The build uses `-Os` since 0.5.0. Two measured savings remain:
+`LWIP_NOASSERT` would leave out lwIP's assert messages and checks. That saves
+about 6.5 KB of strings, plus code, all of it flash.
 
-| Change | Saves |
-|---|---|
-| `PICO_PRINTF_SUPPORT_FLOAT=0`, `PICO_PRINTF_SUPPORT_EXPONENTIAL=0` (nothing in `src/` prints floats) | ~3.8 KB flash |
-| `LWIP_NOASSERT` (lwIP assert messages and checks) | ~6.5 KB of strings plus code |
+Two things that look like savings but stay:
 
-`LWIP_TCP` stays on: other projects built on picoOS use TCP.
+- **Float printf** (`PICO_PRINTF_SUPPORT_FLOAT`, ~3.8 KB of flash, no SRAM).
+  Nothing in `src/` prints floats, not even `pi`, which prints its result as two
+  integers. Projects built on picoOS do: XRP and picoCluster print `%f` through
+  `shell_print`.
+- **`LWIP_TCP`**: the WiFi console and other projects use it.
 
 ### #38 — Duplicated code
 
 - `src/shell/shell.c`: `shell_run()` repeats `shell_readline()`; `fs write` and `fs append` each join their arguments.
 - `src/kernel/sync.c`: each of the five `*_dbg` variants copies its blocking
   loop (debug builds only).
-
-### #40 — `scantest` keeps ~13 KB of static buffers
-
-**Where:** `s_buf` and the `tmp` buffers in `src/apps/scantest.c` (W builds).
-
-About 13 KB of BSS is reserved even when `scantest` is not running. That
-matters on Pico W + Display Pack 2 builds, which have about 26 KB of SRAM
-left. Allocating the buffers when `scantest` starts would return it.
 
 ### #46 — Pings to the access point are lost when idle
 
@@ -174,11 +146,13 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
-| 58 | A CPU fault stopped one core without a word. Now both stop and a message says where | 0.7.1 | |
-| 29 | The first thread on each core was never freed if it returned | 0.7.1 | |
-| 28 | `sched_next_thread()` could return a freed thread if nothing was ready | 0.7.1 | |
-| 22 | The panic messages could be lost: the other core went on, and USB was used from both | 0.7.1 | |
-| 20 | Any thread could unlock a mutex (L5). The rest, a second lock and the queue copy (L6), are now numbers 16 and 17 in [imperfections.md](imperfections.md) | 0.7.1 | |
+| 51 | `mem_report.py` counted the core stacks as free SRAM; the WiFi packet pool was twice as large as needed, and one sender could take all of it; the WiFi console's buffers were there even if it never ran | 0.7.2 | |
+| 40 | `scantest` kept 12 KB of static buffers when not running | 0.7.2 | |
+| 58 | A CPU fault stopped one core without a word. Now both stop and a message says where | 0.7.1 | b496215 |
+| 29 | The first thread on each core was never freed if it returned | 0.7.1 | b496215 |
+| 28 | `sched_next_thread()` could return a freed thread if nothing was ready | 0.7.1 | b496215 |
+| 22 | The panic messages could be lost: the other core went on, and USB was used from both | 0.7.1 | b496215 |
+| 20 | Any thread could unlock a mutex (L5). The rest, a second lock and the queue copy (L6), are now numbers 16 and 17 in [imperfections.md](imperfections.md) | 0.7.1 | b496215 |
 | 57 | RP2350: the context switch did not save the FPU registers, which could crash a core, even if no app used floats | 0.7.0 | 3d91505 |
 | 13 | An event-flags waiter could be lost, two primitives held at once could hang a core, and `spinlock_init()` panicked when the hardware spinlocks ran out (L2, L3, L4) | 0.6.9 | 9b294fb |
 | 35 | Stale comments and docs (thread count, "boundary-tag" heap) | 0.6.8 | fd4e62b |

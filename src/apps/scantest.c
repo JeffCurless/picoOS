@@ -88,7 +88,8 @@ typedef struct {
     int      max_count;   /* largest count seen                     */
 } st_reader_t;
 
-/* Snapshot buffers live here, not on the 2 KB reader stacks. */
+/* Snapshot buffers, too large for the 2 KB reader stacks.  scantest() allocates
+ * them, so they take no memory while it is not running. */
 typedef union {
     struct { wifi_scan_result_t a[WIFI_MAX_SCAN_RESULTS], b[WIFI_MAX_SCAN_RESULTS]; } wifi;
 #ifdef PICOOS_BT_ENABLE
@@ -97,7 +98,8 @@ typedef union {
 } st_bufs_t;
 
 static st_reader_t       s_rd[2];
-static st_bufs_t         s_buf[2];
+static st_bufs_t        *s_buf;       /* one for each reader */
+static uint32_t          s_owner;     /* TID of the scantest() that uses them */
 static ksemaphore_t      s_done;
 static volatile bool     s_stop;
 static volatile uint32_t s_gen;       /* odd while a scan start is in progress */
@@ -343,7 +345,7 @@ static uint32_t run_wifi_phase(pcb_t *proc, int *seen)
     for (int i = 0; i < 2; i++)
         if (s_rd[i].max_count > *seen) *seen = s_rd[i].max_count;
 
-    static wifi_scan_result_t tmp[WIFI_MAX_SCAN_RESULTS];
+    wifi_scan_result_t *tmp = s_buf[0].wifi.a;     /* the readers are gone */
     int all = wifi_copy_scan_results(tmp, WIFI_MAX_SCAN_RESULTS);
     api_check(wifi_copy_scan_results(NULL, 4) == WIFI_ERR_ARG,
               "wifi_copy_scan_results(NULL, 4) -> ARG");
@@ -476,7 +478,7 @@ static uint32_t run_bt_phase(pcb_t *proc, int *seen)
     for (int i = 0; i < 2; i++)
         if (s_rd[i].max_count > *seen) *seen = s_rd[i].max_count;
 
-    static bt_scan_result_t tmp[BT_MAX_SCAN_RESULTS];
+    bt_scan_result_t *tmp = s_buf[0].bt.a;         /* the readers are gone */
     int all = bt_copy_scan_results(tmp, BT_MAX_SCAN_RESULTS);
     api_check(bt_copy_scan_results(NULL, 4) == -1,
               "bt_copy_scan_results(NULL, 4) -> -1");
@@ -569,6 +571,18 @@ void scantest(void *arg)
         s_raw = (strcmp((const char *)arg, "raw") == 0);
         kfree(arg);
     }
+
+    /* The buffers of a run that was killed are still there: use them again. */
+    if (s_owner != 0u && task_find_thread(s_owner) != NULL) {
+        shell_print("[scantest] already running\r\n");
+        return;
+    }
+    if (s_buf == NULL) { s_buf = kmalloc(2u * sizeof(*s_buf)); }
+    if (s_buf == NULL) {
+        shell_print("[scantest] ERROR: out of heap\r\n");
+        return;
+    }
+    s_owner    = (uint32_t)sys_gettid();
     s_api_fail = 0u;
 
     shell_print("[scantest] mode: %s\r\n", s_raw
@@ -620,5 +634,8 @@ void scantest(void *arg)
                     "not exercise the race\r\n");
     }
     bool pass = (wifi_errs + bt_errs + cont_errs + s_api_fail) == 0u;
+    kfree(s_buf);
+    s_buf   = NULL;
+    s_owner = 0u;
     shell_print("[scantest] RESULT: %s\r\n", pass ? "PASS" : "FAIL");
 }

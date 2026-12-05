@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------------------
 set(PICOOS_VERSION_MAJOR 0)
 set(PICOOS_VERSION_MINOR 7)
-set(PICOOS_VERSION_EDIT 1)
+set(PICOOS_VERSION_EDIT 2)
 
 message(STATUS "picoOS version        : ${PICOOS_VERSION_MAJOR}.${PICOOS_VERSION_MINOR}.${PICOOS_VERSION_EDIT}")
 
@@ -187,12 +187,16 @@ message(STATUS "picoOS access point   : ${PICOOS_HAS_AP}")
 # (HAVE_MALLOC).  Measured on a Pico W, scanning WiFi and Bluetooth uses about
 # 620 bytes of it and it never grew past 5 KB, so keep at least ~10 KB.
 #
-#   variant                    heap    C library heap (v0.6.3)
-#   RP2350 (all)               128 KB  201-351 KB
-#   RP2040, no WiFi            96 KB   54-130 KB
-#   RP2040 WiFi, no display    96 KB   55 KB
-#   RP2040 WiFi, Display Pack  96 KB   23 KB
-#   RP2040 WiFi, Display Pack2 64 KB   21 KB (75 KB framebuffer, PICOOS_WIFI_AP off)
+# Builds with the access point get 8 KB more kernel heap, which the WiFi console
+# takes for its buffers when it first starts (netcon.c).
+#
+#   variant                    heap    C library heap (v0.7.2)
+#   RP2350, no WiFi            128 KB  275-351 KB
+#   RP2350 WiFi                136 KB  225-300 KB
+#   RP2040, no WiFi            96 KB   54-129 KB
+#   RP2040 WiFi, no display    104 KB  79 KB
+#   RP2040 WiFi, Display Pack  104 KB  47 KB
+#   RP2040 WiFi, Display Pack2 64 KB   44 KB (75 KB framebuffer, PICOOS_WIFI_AP off)
 #
 # Override on the command line, e.g. -DPICOOS_HEAP_KB=80 -DPICOOS_MAX_THREADS=24.
 # ---------------------------------------------------------------------------
@@ -208,6 +212,9 @@ elseif(PICOOS_HAS_WIFI AND PICOOS_DISPLAY_PACK2)
     set(_picoos_heap_kb 64)
 else()
     set(_picoos_heap_kb 96)
+endif()
+if(PICOOS_HAS_AP AND NOT PICOOS_HEAP_KB)
+    math(EXPR _picoos_heap_kb "${_picoos_heap_kb} + 8")
 endif()
 
 set(_picoos_heap_def "(${_picoos_heap_kb}u * 1024u)")

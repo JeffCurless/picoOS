@@ -7,22 +7,16 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from harness import Context, check, requires
+from harness import Context, check, heap_used, requires
 from pico import Pico
 
 CONFIG = "config.txt"
 
 
-def _heap_used(p: Pico) -> int:
-    m = re.search(r"Used\s*:\s*(\d+) bytes", p.cmd("mem"))
-    check(m is not None, "mem shows the heap in use")
-    return int(m.group(1)) if m else 0
-
-
 def test_run_argument_is_freed(ctx: Context) -> None:
     """The demo apps ignore their argument, and used to keep it for ever."""
     p = ctx.pico
-    before = _heap_used(p)
+    before = heap_used(p)
     for app in ("producer", "consumer", "sensor"):
         for _ in range(3):
             out = p.cmd(f"run {app} {'x' * 60}")
@@ -30,22 +24,22 @@ def test_run_argument_is_freed(ctx: Context) -> None:
             check(m is not None, f"run {app}: {out!r}")
             if m:
                 p.cmd(f"killproc {m.group(1)}")
-    p.wait_until(lambda: _heap_used(p) == before, timeout=3.0,
+    p.wait_until(lambda: heap_used(p) == before, timeout=3.0,
                  what=f"the heap in use to be back at {before} bytes")
 
 
 def test_unknown_app(ctx: Context) -> None:
     p = ctx.pico
-    before = _heap_used(p)
+    before = heap_used(p)
     out = p.cmd("run nosuchapp argument")
     check("run: app 'nosuchapp' not found" in out, f"an unknown app is reported: {out!r}")
-    check(_heap_used(p) == before, "and its argument is freed")
+    check(heap_used(p) == before, "and its argument is freed")
 
 
 def test_two_pi_runs(ctx: Context) -> None:
     """Each run has its own workers and results, and frees them."""
     p = ctx.pico
-    before = _heap_used(p)
+    before = heap_used(p)
     since = p.mark()
     p.cmd("run pi")
     p.cmd("run pi single")
@@ -54,7 +48,7 @@ def test_two_pi_runs(ctx: Context) -> None:
     check(text.count("4/4 workers done") == 2, "both runs waited for their own workers")
     totals = re.findall(r"total hits : (\d+)", text)
     check(len(totals) == 2 and totals[0] == totals[1], f"and got the same result: {totals}")
-    p.wait_until(lambda: _heap_used(p) == before, timeout=3.0,
+    p.wait_until(lambda: heap_used(p) == before, timeout=3.0,
                  what=f"the heap in use to be back at {before} bytes")
 
 

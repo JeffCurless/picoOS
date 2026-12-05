@@ -404,9 +404,9 @@ The large, adjustable items are:
 
 | Item | SRAM | How to change it |
 |------|------|------------------|
-| Kernel heap | 128 / 96 / 64 KB | `PICOOS_HEAP_KB` in `src/CMakeLists.txt` (RP2350 / RP2040 / pico_w + Display Pack 2) — limits how many threads (2–3 KB stacks) can exist at once. The `threads` STACK column shows each stack's high-water mark, so stacks can be sized from measurements |
+| Kernel heap | 128 / 96 / 64 KB | `PICOOS_HEAP_KB` in `src/CMakeLists.txt` (RP2350 / RP2040 / pico_w + Display Pack 2; 8 KB more with the access point) — limits how many threads (2–3 KB stacks) can exist at once. The `threads` STACK column shows each stack's high-water mark, so stacks can be sized from measurements |
 | Display framebuffer | ~32 KB (Display Pack) / ~75 KB (Display Pack 2) | Build with `-DPICOOS_DISPLAY_ENABLE=OFF` |
 | FS write buffer + superblock mirror | ~6 KB (RP2040) / ~8 KB (RP2350) | Fixed by `FS_BLOCK_SIZE` and `FS_MAX_FILES` |
 
 Run `python3 tools/mem_report.py <map>` on a build's `.elf.map` for the current
-numbers; a pico + Display Pack build at v0.3.4 has about 146 KB free.
+numbers; a pico + Display Pack build at v0.7.2 has about 97 KB free.

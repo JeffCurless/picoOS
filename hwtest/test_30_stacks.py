@@ -21,7 +21,7 @@ import os
 import time
 from typing import TypedDict
 
-from harness import Context, check, requires
+from harness import Context, check, heap_used, requires
 from pico import Pico
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -131,11 +131,15 @@ def test_load_radio_shell_commands(ctx: Context) -> None:
 
 @requires("wifi", "slow")
 def test_load_scantest(ctx: Context) -> None:
+    """Also: its buffers are on the heap only while it runs (#40)."""
     p = ctx.pico
+    before = heap_used(p)
     since = p.mark()
     p.cmd("run scantest")
     m = p.expect(r"\[scantest\] RESULT: (PASS|FAIL)", timeout=180.0, since=since)
     check(m.group(1) == "PASS", "scantest found damaged scan results; see the log")
+    p.wait_until(lambda: heap_used(p) == before, timeout=3.0,
+                 what=f"the heap in use to be back at {before} bytes")
 
 
 # ---------------------------------------------------------------------------
