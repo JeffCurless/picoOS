@@ -228,8 +228,7 @@ bool sched_trace_get(uint32_t seq, trace_event_t *out);
  * Deadlock panic — defined in sched.c, callable from sync.c (spinlock
  * timeouts) and from sched_next_thread() (BLOCKED-thread scanner).
  *
- * Only compiled when PICOOS_LOCK_DEBUG is set.  Mirrors stack_overflow_panic:
- * enables IRQs, prints diagnostics, pumps USB ~500 ms, then halts.
+ * Only compiled when PICOOS_LOCK_DEBUG is set.  Ends in panic_halt() (panic.h).
  * ------------------------------------------------------------------------- */
 #ifdef PICOOS_LOCK_DEBUG
 void __attribute__((noreturn)) lock_deadlock_panic(

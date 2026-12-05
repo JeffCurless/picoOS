@@ -356,6 +356,43 @@ up (priority inversion).
 
 ---
 
+## 16. A mutex locked twice by the same thread blocks forever
+
+**Current behavior**: `kmutex_lock()` on a mutex the caller already holds waits
+for the owner to release it, and the owner is waiting. The thread cannot even be
+killed, because a kill waits until it releases its mutexes. A `PICOOS_LOCK_DEBUG`
+build reports it after 5 s.
+
+**File:line**: `src/kernel/sync.c` (`kmutex_lock`)
+
+**Better implementation**: Compare `owner_tid` with the caller. Then either stop
+with a message (`panic_halt()`), as it can only be a bug, or allow it: count the
+locks in `count`, and release at the last unlock (a recursive mutex).
+
+**SRAM impact**: None
+
+**Difficulty**: Low
+
+---
+
+## 17. Message queues copy with interrupts off
+
+**Current behavior**: `mqueue_send()` and `mqueue_recv()` copy up to 64 bytes while
+they hold the queue's lock, with interrupts off. Nothing else runs on that core
+meanwhile, so every interrupt is a little late.
+
+**File:line**: `src/kernel/sync.c` (`mqueue_send`, `mqueue_recv`)
+
+**Better implementation**: Under the lock only reserve a slot, copy without the
+lock, then mark the slot as filled. Queues of pointers avoid the copy, but then
+sender and receiver must agree who frees the memory.
+
+**SRAM impact**: One flag per slot
+
+**Difficulty**: Medium
+
+---
+
 ## SRAM Impact Summary
 
 None of the fixes above saves SRAM. Thread stacks are already `kmalloc`'d from

@@ -705,6 +705,7 @@ build.  If you add an app that reads its own keys, add them to this table.
 | Linker error: undefined reference | Source file not added to `src/CMakeLists.txt` |
 | App works once, `run` fails the second time | `MAX_THREADS` exhausted — check `threads` output |
 | Console freezes when app is running | App using `sleep_ms()` instead of `sys_sleep()` |
+| `!!! CPU FAULT !!!` and everything stops | Bad pointer. Run the `addr2line` command in the message on the `.elf` of this build. See "When the system stops" in `docs/picoOS_API.md`, also for `panic_hook()` |
 | `mem` shows `*** OVERFLOWED ***` | Stack too small — move work to a thread created with `DEEP_STACK_SIZE`, or make large locals `static` |
 | `fs_open` returns -1 on second write fd | Only one write fd allowed at a time — close it first |
 | `shell_print` output appears corrupted | Missing `\r` before `\n` — use `\r\n` throughout |

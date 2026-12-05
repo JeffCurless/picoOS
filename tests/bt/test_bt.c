@@ -92,7 +92,7 @@ void  wifi_lwip_begin(void)                                  { }
 void  wifi_lwip_end(void)                                    { }
 void  kmutex_init(kmutex_t *m)                               { (void)m; }
 void  kmutex_lock(kmutex_t *m)                               { (void)m; }
-void  kmutex_unlock(kmutex_t *m)                             { (void)m; }
+bool  kmutex_unlock(kmutex_t *m)                             { (void)m; return true; }
 void  event_flags_init(event_flags_t *e)                     { (void)e; }
 void  event_flags_set(event_flags_t *e, uint32_t m)          { (void)e; (void)m; }
 void  event_flags_clear(event_flags_t *e, uint32_t m)        { (void)e; (void)m; }

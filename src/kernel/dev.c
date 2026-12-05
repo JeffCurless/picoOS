@@ -85,6 +85,11 @@ void dev_console_unlock(bool locked)
     }
 }
 
+bool dev_console_busy(void)
+{
+    return s_console.owner_tid > 0;      /* -1 = free, 0 = before dev_init() */
+}
+
 /* console_open — open the console device.
  * The USB CDC port is always available after stdio_usb_init(); no setup
  * is needed here. */

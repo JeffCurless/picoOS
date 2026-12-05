@@ -217,8 +217,7 @@ int32_t syscall_dispatch(uint32_t num,
      * ------------------------------------------------------------------ */
     case SYS_MUTEX_UNLOCK: {
         kmutex_t *m = (kmutex_t *)a0;
-        kmutex_unlock(m);
-        return 0;
+        return kmutex_unlock(m) ? 0 : -1;
     }
 
     /* ------------------------------------------------------------------

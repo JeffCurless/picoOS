@@ -401,14 +401,16 @@ bool kmutex_trylock(kmutex_t *m)
  * thread that holds a kmutex — that would leave the mutex locked for good —
  * it sets kill_pending instead.  So when the owner drops its last mutex,
  * sched_kill_point() checks for that and, if set, the thread dies here.
- * Only the owner's unlock counts: an unlock by another thread (L5, no
- * owner check) leaves both threads' counts alone. */
-void kmutex_unlock(kmutex_t *m)
+ * Only the owner can unlock: for anyone else nothing changes. */
+bool kmutex_unlock(kmutex_t *m)
 {
     tcb_t   *self     = CURRENT_TCB;
     uint32_t irq_save = spinlock_irq_acquire(&m->spin);
 
-    bool by_owner = self != NULL && m->owner_tid == (int32_t)self->tid;
+    if (self == NULL || m->owner_tid != (int32_t)self->tid) {
+        spinlock_irq_release(&m->spin, irq_save);
+        return false;
+    }
     m->owner_tid = -1;
     m->count     = 0u;
 #ifdef PICOOS_LOCK_DEBUG
@@ -422,9 +424,10 @@ void kmutex_unlock(kmutex_t *m)
 
     spinlock_irq_release(&m->spin, irq_save);
 
-    if (by_owner && self->mutex_depth > 0u && --self->mutex_depth == 0u) {
+    if (--self->mutex_depth == 0u) {
         sched_kill_point();   /* returns unless a kill was waiting on us */
     }
+    return true;
 }
 
 #ifdef PICOOS_LOCK_DEBUG

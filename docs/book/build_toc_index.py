@@ -148,6 +148,7 @@ INDEX_TERMS: List[Tuple[str, Optional[str], Optional[List[str]]]] = [
     ("SMP (symmetric multiprocessing)", r"\bSMP\b|symmetric", None),
     ("`spinlock_irq_acquire()`", r"spinlock_irq_acquire", None),
     ("`spinlock_t`", r"spinlock_t", None),
+    ("panic", r"\bpanic|CPU FAULT", None),
     ("SRAM", None, ["1.1", "7", "7.1", "7.3", "12.4"]),
     ("stack", None, ["3.3", "4.4", "7.4"]),
     ("stack overflow", r"STACK OVERFLOW|overflow", None),

@@ -511,7 +511,8 @@ if (kmutex_trylock(&m)) {   // never blocks; false = already held
 
 Blocked threads are woken in FIFO order, but a woken thread re-checks the lock, so a
 thread arriving at that moment can take it first.  Locking a mutex you already hold
-blocks forever, and `kmutex_unlock` does not check the caller is the owner.  Use a mutex
+blocks forever.  Only the owner can unlock: for any other thread `kmutex_unlock` changes
+nothing and returns `false`.  Use a mutex
 only from threads, and never end a thread that holds one.
 
 ### 4.2 Semaphore (counting)
@@ -1494,6 +1495,46 @@ what is left.
 
 ---
 
+### When the system stops: panics
+
+Some errors cannot be repaired: a CPU fault (a read from a bad address, an unaligned access,
+a jump to garbage), a stack overflow, or a deadlock in a `PICOOS_LOCK_DEBUG` build. Then
+`panic_halt()` (`kernel/panic.h`) stops both cores and prints why, every 3 seconds, until the
+board is reset:
+
+```
+!!! CPU FAULT !!!
+  Core   : 1, in a thread
+  Thread : TID 8 "myapp"  PID 100
+  Reason : access to an address where nothing is
+  PC     : 0x100045A6   called from (LR): 0x10000F07
+  Status : 0x00008200   address: 0x2F000000   SP: 0x20004130
+  r0-r3  : 0x100233DE 0x00000001 0xE000ED00 0x2F000000
+To find the line: arm-none-eabi-addr2line -fe <file>.elf 0x100045A6
+System halted. Reboot required.
+```
+
+`addr2line` needs the `.elf` of exactly this build, from `builds/<board>_<variant>/src/`. The
+reason, status and address are recorded by RP2350 only. If a thread was printing at that moment,
+the USB port drops and comes back before the message. The message goes to USB only, not to the
+WiFi console. `picotool reboot -f` and `picotool load -f` still work.
+
+**If your project moves things**, define `panic_hook()`. PWM and GPIO outputs keep their last
+state when the system stops, so a motor would go on running:
+
+```c
+#include "kernel/panic.h"
+
+void panic_hook(void)        /* replaces an empty one in the kernel */
+{
+    motors_off();            /* write registers only: no locks, sleep or printing */
+}
+```
+
+It runs once, before the message, with the other core stopped and interrupts off.
+
+---
+
 ## 10. Quick Reference
 
 ### Syscall Numbers and Wrappers
@@ -1516,7 +1557,7 @@ is a plain function call.  Cast pointers to `uint32_t`.  Arguments not listed ar
 | 9 | `SYS_MQ_SEND` | — | `mqueue_t *`, message | 0, after waiting for room |
 | 10 | `SYS_MQ_RECV` | — | `mqueue_t *`, buffer | 0, after waiting for a message |
 | 11 | `SYS_MUTEX_LOCK` | — | `kmutex_t *` | 0, once locked |
-| 12 | `SYS_MUTEX_UNLOCK` | — | `kmutex_t *` | 0 |
+| 12 | `SYS_MUTEX_UNLOCK` | — | `kmutex_t *` | 0, or −1 if the caller does not own it |
 | 13 | `SYS_GETPID` | `sys_getpid()` | — | PID |
 | 14 | `SYS_GETTID` | `sys_gettid()` | — | TID |
 | 15 | `SYS_PS` | — | — | 0. Prints the process list on the console |
@@ -1632,6 +1673,8 @@ has the details.
 | `sched_lock_acquire()`, `sched_lock_release(save)`, `sched_add_thread(t)` | Only for `task_create_thread_on()` |
 | `sched_remove_thread(t)` | Take a thread off its ready queue. No callers now |
 | `sched_next_thread()` | Called by PendSV to choose the next thread |
+| `panic_halt(fmt, ...)`, `panic_check()` | `kernel/panic.h`: stop both cores and repeat a message; SysTick calls the second to stop the other core |
+| `dev_console_busy()` | `kernel/dev.h`: does a thread hold the console lock? |
 | `lock_deadlock_panic(...)` | `PICOOS_LOCK_DEBUG` builds: report a lock held too long and stop |
 | `tick_count` | The millisecond counter. Apps read it with `IOCTL_TIMER_GET_TICK` |
 

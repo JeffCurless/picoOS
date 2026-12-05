@@ -42,6 +42,9 @@
  *   run hwtest current         self-checking: CURRENT_TCB while changing core (#42)
  *   run hwtest flash-wake      self-checking: core 1 runs again before a woken thread (#43)
  *   run hwtest locks           self-checking: spinlocks without limit, event-flag waiters (#13)
+ *   run hwtest fpu             self-checking: FPU registers survive context switches (#57)
+ *   run hwtest fault0, fault1  host-checked: the message after a CPU fault; halts the system (#58)
+ *   run hwtest overflow        host-checked: the same for a stack overflow (#22)
  *   run hwtest print           host-checked: three threads print at once (#44)
  *   run hwtest holdmutex       holder: lock a mutex for HOLD_MS, then unlock
  *   run hwtest holdfile        holder: keep hwt_hold.txt open for writing, forever
@@ -1233,6 +1236,12 @@ static void lk_waiter(void *arg)
     spinlock_irq_release(&lk_locks[0], save);
 }
 
+static void lk_thief(void *arg)
+{
+    (void)arg;
+    lk_woken = kmutex_unlock(&lk_mutexes[0]) ? 1u : 2u;
+}
+
 static bool lk_set(uint32_t flags, uint32_t want)
 {
     event_flags_set(&lk_ev, flags);
@@ -1266,6 +1275,14 @@ static void mode_locks(void)
     for (uint32_t i = 0u; i < LK_MUTEXES; i++) { save[i] = spinlock_irq_acquire(&lk_mutexes[i].spin); }
     for (uint32_t i = LK_MUTEXES; i-- > 0u; )  { spinlock_irq_release(&lk_mutexes[i].spin, save[i]); }
     check(true, "the spinlocks of 8 mutexes can be held at once");
+
+    lk_woken = 0u;
+    kmutex_lock(&lk_mutexes[0]);
+    wk_start("hwt-thief", lk_thief, 0, 4u, THREAD_AFFINITY_ANY);
+    sys_sleep(50);
+    check(lk_woken == 2u && lk_mutexes[0].owner_tid == sys_gettid(),
+          "another thread cannot unlock our mutex (#20)");
+    check(kmutex_unlock(&lk_mutexes[0]), "but we can");
 
     event_flags_init(&lk_ev);
     lk_woken = 0u;
@@ -1397,6 +1414,49 @@ static void mode_fpu(void)
 }
 
 /* =========================================================================
+ * fault0, fault1, overflow (#58, #22) — crash on purpose.  The host reads the
+ * panic message and then resets the board.  Other threads print all the time,
+ * so that they are likely to hold the USB locks when the system stops.
+ * ========================================================================= */
+static void pn_printer(void *arg)
+{
+    for (;;) {
+        shell_print("[hwtest] printer %d is printing\r\n", (int)(intptr_t)arg);
+    }
+}
+
+static void __attribute__((noinline)) pn_bad_read(void *arg)
+{
+    (void)arg;
+    sys_sleep(200);
+    const volatile uint32_t *nothing = (const volatile uint32_t *)0x2F000000u;
+    shell_print("[hwtest] read %u: no fault\r\n", (unsigned)*nothing);
+}
+
+/* Change the lowest word of our stack, as a real overflow would.  The next
+ * context switch finds it. */
+static void pn_overflow(void *arg)
+{
+    (void)arg;
+    sys_sleep(200);
+    tcb_t *self = task_find_thread((uint32_t)sys_gettid());
+    *(volatile uint32_t *)(uintptr_t)self->stack_base = 0x12345678u;
+    sys_sleep(1);
+}
+
+static void pn_start(void (*crash)(void *), int8_t core)
+{
+    wk_start("hwt-prt0", pn_printer, 0, 5u, THREAD_AFFINITY_C0);
+    wk_start("hwt-prt1", pn_printer, 1, 5u, THREAD_AFFINITY_C1);
+    wk_start("hwt-crash", crash, 0, 1u, core);
+    sys_sleep(1000);
+}
+
+static void mode_fault0(void)   { pn_start(pn_bad_read, THREAD_AFFINITY_C0); }
+static void mode_fault1(void)   { pn_start(pn_bad_read, THREAD_AFFINITY_C1); }
+static void mode_overflow(void) { pn_start(pn_overflow, THREAD_AFFINITY_ANY); }
+
+/* =========================================================================
  * Entry point
  * ========================================================================= */
 typedef struct {
@@ -1422,6 +1482,9 @@ static const hwtest_mode_t modes[] = {
     { "locks",      mode_locks,      true,  "spinlocks without limit, event-flag waiters (#13)" },
     { "fpu",        mode_fpu,        true,  "FPU registers survive context switches (#57)" },
     { "print",      mode_print,      false, "three threads print at once, the host checks (#44)" },
+    { "fault0",     mode_fault0,     false, "crash on core 0: HALTS THE SYSTEM (#58)" },
+    { "fault1",     mode_fault1,     false, "crash on core 1: HALTS THE SYSTEM (#58)" },
+    { "overflow",   mode_overflow,   false, "overflow a stack: HALTS THE SYSTEM (#22)" },
     { "holdmutex",  mode_holdmutex,  false, "hold a mutex for 3 s" },
     { "holdfile",   mode_holdfile,   false, "keep hwt_hold.txt open for writing" },
     { "leakfile",   mode_leakfile,   false, "exit with hwt_leak.txt still open" },

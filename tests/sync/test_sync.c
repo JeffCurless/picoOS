@@ -207,10 +207,10 @@ static void test_mutex_depth_and_kill_point(void)
     END_TEST();
 }
 
-/* An unlock by a thread that is not the owner must not touch its count. */
-static void test_mutex_unlock_by_non_owner_keeps_depth(void)
+/* Only the owner can unlock (#20). */
+static void test_mutex_unlock_by_non_owner_is_refused(void)
 {
-    BEGIN_TEST(mutex_unlock_by_non_owner_keeps_depth);
+    BEGIN_TEST(mutex_unlock_by_non_owner_is_refused);
     kmutex_t m;
     kmutex_init(&m);
     tcb_t *self = (tcb_t *)CURRENT_TCB;
@@ -219,9 +219,18 @@ static void test_mutex_unlock_by_non_owner_keeps_depth(void)
 
     m.owner_tid = (int32_t)self->tid + 100;   /* held by someone else */
     m.count     = 1u;
-    kmutex_unlock(&m);
+    tcb_t waiter = { .tid = 50u, .state = THREAD_BLOCKED };
+    m.waiters = &waiter;
+    CHECK(!kmutex_unlock(&m), "unlock by another thread must be refused");
+    CHECK(m.owner_tid == (int32_t)self->tid + 100 && m.count == 1u, "mutex must stay locked");
+    CHECK(m.waiters == &waiter && waiter.state == THREAD_BLOCKED, "nobody must be woken");
     CHECK(self->mutex_depth == 0u, "depth must not underflow");
     CHECK(mock_kill_point_calls == 0, "non-owner unlock is no kill point");
+
+    kmutex_init(&m);
+    CHECK(!kmutex_unlock(&m), "unlock of a free mutex must be refused");
+    kmutex_lock(&m);
+    CHECK(kmutex_unlock(&m), "unlock by the owner must succeed");
     END_TEST();
 }
 
@@ -944,7 +953,7 @@ int main(void)
     test_mutex_relock_after_unlock();
     test_mutex_trylock();
     test_mutex_depth_and_kill_point();
-    test_mutex_unlock_by_non_owner_keeps_depth();
+    test_mutex_unlock_by_non_owner_is_refused();
 
     /* Semaphore */
     test_semaphore_init_count();

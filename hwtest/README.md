@@ -59,6 +59,7 @@ The tests create files named `hwt_*.txt` and delete them afterwards. A
 | `test_40_gpio.py` | What `/dev/gpio` allows and refuses (#16, #32). **Drives GPIO 22**, which must have nothing connected |
 | `test_45_demo.py` | A waiting `consumer` gets messages from every `producer` started after it (#10) |
 | `test_46_launch.py` | `run` arguments are freed (#34), an unknown app is reported, two runs of `pi` do not disturb each other (#19), and `AUTORUN=` and `BUTTONx=` lines are read (#23). Reboots, and puts an existing `config.txt` back |
+| `test_90_panic.py` | A CPU fault on either core and a stack overflow halt the system with a message, also while threads print (#58, #22). Resets the board with `picotool reboot -f` |
 | `../src/apps/hwtest.c` | Device side: `run hwtest <mode>` |
 
 ## Commands go in step with the shell, never on a timer
@@ -123,7 +124,9 @@ apps) handles those in two ways:
 | `fs-longname` | self-checking | `vfs_open` refuses a 16-char name and makes no entry under its 15-char prefix (#7) |
 | `fs-fds` | self-checking | another fd reads the committed file during a pending write; an fd left open on a deleted file fails instead of reading the next file (#31, #8) |
 | `fpu` | self-checking | four threads keep values in `s0`-`s31` for 4 s while 1300 short threads that use the FPU come and go (#57) |
-| `locks` | self-checking | 12 spinlocks, taken from both cores around a counter; the spinlocks of 8 mutexes held at once; four event-flag waiters. Also prints what a mutex costs (#13) |
+| `locks` | self-checking | 12 spinlocks, taken from both cores around a counter; the spinlocks of 8 mutexes held at once; a mutex that only its owner can unlock (#20); four event-flag waiters. Also prints what a mutex costs (#13) |
+| `fault0`, `fault1` | host-checked | a thread on that core reads from a bad address while two others print: the system halts with a message (#58). Reset with `picotool reboot -f` |
+| `overflow` | host-checked | the same for a stack overflow (#22) |
 | `print` | host-checked | three threads print 300 numbered lines each at once, on both cores; the host checks that each arrived whole and in order (#44) |
 | `holdmutex` | holder | holds a mutex for 3 s, then releases it |
 | `holdfile` | holder | keeps `hwt_hold.txt` open for writing, forever |

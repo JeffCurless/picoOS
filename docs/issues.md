@@ -12,7 +12,7 @@ entries are both, and say so.
 ## How this list works
 
 - **Numbers are permanent.** An issue keeps its number for life, and a number
-  is never reused. New issues take the next free number (**#58**).
+  is never reused. New issues take the next free number (**#59**).
 - **Severity:** *medium* means a user can hit it and it loses work or
   resources; *low* means narrow, cosmetic, or only reachable in unusual
   setups.
@@ -29,10 +29,6 @@ entries are both, and say so.
 | 51 | Low | RAM | `mem_report.py` overstates free SRAM by 8 KB; smaller RAM savings left |
 | 52 | Low | wifi | DHCP server gives away an address in use, and offers a declined one again |
 | 53 | Low | wifi | WiFi console: unfinished input passes to the next computer; a reset board is not noticed |
-| 20 | Low | sync | L5 no owner check in `kmutex_unlock`, L6 queue copy with IRQs off |
-| 22 | Low | kernel | Panic paths call `tud_task()` directly |
-| 28 | Low | kernel | `sched_next_thread` returns a stale thread when nothing is ready |
-| 29 | Low | kernel | The first thread on each core is never reaped if it returns |
 | 36 | Low | size | Float printf and lwIP asserts still built in |
 | 38 | Low | cleanup | Duplicated code in the shell and `sync.c` |
 | 40 | Low | RAM | `scantest` keeps ~13 KB of static buffers when not running |
@@ -114,47 +110,6 @@ Reproduced on the PC:
 - No test sends data over the WiFi console. `test_access_point` only starts and
   stops it.
 
-### #20 — Locking findings L5, L6
-
-**Where:** `src/kernel/sync.c`; details in [locking.md](locking.md).
-
-- **L5:** `kmutex_unlock()` does not check that the caller owns the mutex, so
-  any thread can release it. A recursive `kmutex_lock()` blocks forever.
-- **L6:** `mqueue` copies up to 64 bytes with IRQs off and the lock held (a
-  latency teaching point).
-
-### #22 — Panic paths call `tud_task()` directly
-
-**Where:** `stack_overflow_panic()` and `lock_deadlock_panic()` in
-`src/kernel/sched.c`.
-
-Everywhere else, threads service USB through `dev_console_poll()`, which
-serialises with the SDK. The two panic handlers pump `tud_task()` directly to
-get their message out. The system is halted at that point, so the impact is
-small.
-
-### #28 — `sched_next_thread` returns a stale thread when nothing is ready
-
-**Where:** `sched_next_thread()` in `src/kernel/sched.c`.
-
-When no thread is eligible, it returns `current_tcb[core]`, which may be a
-zombie that was just reaped (its TCB zeroed) or a BLOCKED thread. The comment
-says the assembly then spins in WFI, but `isr_pendsv` (`sched_asm.S`) has no
-such path: it resumes whatever TCB it is given, and a zeroed one loads
-`saved_sp = NULL` and faults. Unreachable while the idle threads exist.
-
-**Fix idea:** return the core's idle thread, and correct the comment.
-
-### #29 — The first thread on each core is never reaped if it returns
-
-**Where:** `sched_start()` / `sched_start_core1()` in `src/kernel/sched.c`.
-
-The first thread on each core is entered by a direct call to `entry(arg)`, not
-through an exception return, so its return address is not `thread_exit`. If it
-returns, the core loops in WFI and the thread is never reaped. Today the first
-thread is the highest-priority eligible one (the shell on core 0), and none of
-the threads that can start first ever returns.
-
 ### #36 — Float printf and lwIP asserts still built in
 
 **Where:** build configuration (`src/CMakeLists.txt`, `src/lwipopts.h`).
@@ -219,7 +174,12 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
-| 57 | RP2350: the context switch did not save the FPU registers, which could crash a core, even if no app used floats | 0.7.0 | |
+| 58 | A CPU fault stopped one core without a word. Now both stop and a message says where | 0.7.1 | |
+| 29 | The first thread on each core was never freed if it returned | 0.7.1 | |
+| 28 | `sched_next_thread()` could return a freed thread if nothing was ready | 0.7.1 | |
+| 22 | The panic messages could be lost: the other core went on, and USB was used from both | 0.7.1 | |
+| 20 | Any thread could unlock a mutex (L5). The rest, a second lock and the queue copy (L6), are now numbers 16 and 17 in [imperfections.md](imperfections.md) | 0.7.1 | |
+| 57 | RP2350: the context switch did not save the FPU registers, which could crash a core, even if no app used floats | 0.7.0 | 3d91505 |
 | 13 | An event-flags waiter could be lost, two primitives held at once could hang a core, and `spinlock_init()` panicked when the hardware spinlocks ran out (L2, L3, L4) | 0.6.9 | 9b294fb |
 | 35 | Stale comments and docs (thread count, "boundary-tag" heap) | 0.6.8 | fd4e62b |
 | 33 | Mutex and semaphore barging, no priority inheritance: now number 15 in [imperfections.md](imperfections.md) | 0.6.8 | fd4e62b |

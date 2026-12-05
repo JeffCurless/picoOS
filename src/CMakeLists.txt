@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------------------
 set(PICOOS_VERSION_MAJOR 0)
 set(PICOOS_VERSION_MINOR 7)
-set(PICOOS_VERSION_EDIT 0)
+set(PICOOS_VERSION_EDIT 1)
 
 message(STATUS "picoOS version        : ${PICOOS_VERSION_MAJOR}.${PICOOS_VERSION_MINOR}.${PICOOS_VERSION_EDIT}")
 
@@ -247,6 +247,7 @@ set(PICOOS_SOURCES
     kernel/task.c
     kernel/sched.c
     kernel/sched_asm.S
+    kernel/panic.c
     kernel/mem.c
     kernel/sync.c
     kernel/syscall.c

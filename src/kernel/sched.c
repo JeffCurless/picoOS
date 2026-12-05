@@ -16,6 +16,7 @@
 #include "task.h"
 #include "arch.h"
 #include "sync.h"   /* spinlock_t, PICOOS_LOCK_TIMEOUT_MS */
+#include "panic.h"
 
 #include <stdint.h>
 #include <stddef.h>
@@ -60,28 +61,17 @@ void __attribute__((noreturn)) lock_deadlock_panic(
     uint32_t    wait_tid,  const char *wait_name,
     const char *hold_file, int hold_line, int32_t hold_tid)
 {
-    __enable_irq();   /* allow USB IRQ to drain the CDC TX ring-buffer */
-
-    printf("\r\n\r\n"
-           "!!! DEADLOCK DETECTED !!!\r\n"
-           "  Lock     : %s\r\n"
-           "  Waiting  : TID %u \"%s\"  at %s:%d  (> %u ms)\r\n"
-           "  Holder   : TID %d  at %s:%d\r\n"
-           "System halted. Reboot required.\r\n\r\n",
-           lock_type ? lock_type : "?",
-           (unsigned)wait_tid, wait_name ? wait_name : "?",
-           wait_file ? wait_file : "?", wait_line,
-           (unsigned)PICOOS_LOCK_TIMEOUT_MS,
-           (int)hold_tid,
-           hold_file ? hold_file : "(no single holder)", hold_line);
-
-    /* Pump USB for ~0.5 s so the message reaches the host terminal. */
-    for (int i = 0; i < 50; i++) {
-        tud_task();
-        sleep_ms(10);
-    }
-
-    for (;;) { __wfi(); }
+    panic_halt("\r\n\r\n"
+               "!!! DEADLOCK DETECTED !!!\r\n"
+               "  Lock     : %s\r\n"
+               "  Waiting  : TID %u \"%s\"  at %s:%d  (> %u ms)\r\n"
+               "  Holder   : TID %d  at %s:%d\r\n",
+               lock_type ? lock_type : "?",
+               (unsigned)wait_tid, wait_name ? wait_name : "?",
+               wait_file ? wait_file : "?", wait_line,
+               (unsigned)PICOOS_LOCK_TIMEOUT_MS,
+               (int)hold_tid,
+               hold_file ? hold_file : "(no single holder)", hold_line);
 }
 #endif
 
@@ -444,36 +434,20 @@ void sched_yield(void)
 /* -------------------------------------------------------------------------
  * stack_overflow_panic
  *
- * Called when the canary at the bottom of a thread's stack has been
- * overwritten, indicating a stack overflow.
- *
- * We are inside the PendSV handler with interrupts disabled (cpsid i from
- * step 1 of isr_pendsv).  Re-enable interrupts so the USB CDC ring-buffer
- * can drain, print the panic message, pump the USB stack for ~0.5 s, then
- * halt forever.  The user must reboot the device.
+ * Called from sched_next_thread() when the canary at the bottom of a thread's
+ * stack has been overwritten.
  * ------------------------------------------------------------------------- */
 static void __attribute__((noreturn)) stack_overflow_panic(const tcb_t *t)
 {
-    __enable_irq();   /* allow USB IRQ to drain the TX ring-buffer */
-
-    printf("\r\n\r\n"
-           "!!! STACK OVERFLOW !!!\r\n"
-           "  Thread : TID %u \"%s\"\r\n"
-           "  Base   : 0x%08X\r\n"
-           "  Canary : 0x%08X  (expected 0x%08X)\r\n"
-           "System halted. Reboot required.\r\n\r\n",
-           (unsigned)t->tid, t->name,
-           (unsigned)(uintptr_t)t->stack_base,
-           (unsigned)*(const uint32_t *)t->stack_base,
-           STACK_CANARY);
-
-    /* Pump USB for ~0.5 s so the message reaches the host terminal. */
-    for (int i = 0; i < 50; i++) {
-        tud_task();
-        sleep_ms(10);
-    }
-
-    for (;;) { __wfi(); }
+    panic_halt("\r\n\r\n"
+               "!!! STACK OVERFLOW !!!\r\n"
+               "  Thread : TID %u \"%s\"\r\n"
+               "  Base   : 0x%08X\r\n"
+               "  Canary : 0x%08X  (expected 0x%08X)\r\n",
+               (unsigned)t->tid, t->name,
+               (unsigned)(uintptr_t)t->stack_base,
+               (unsigned)*(const uint32_t *)t->stack_base,
+               STACK_CANARY);
 }
 
 /* can_run_here — may this core switch to t?  Caller holds sched_lock.  The
@@ -536,8 +510,8 @@ void sched_hold_preempt(bool hold)
  *   3. Move the selected thread to RUNNING; leave the old thread in whatever
  *      state it was already placed in (the caller sets it before yielding).
  *
- * If no thread is ready at all, return current_tcb unchanged (the idle
- * thread should always be READY at priority 7 to prevent this case).
+ * The idle thread of each core is always ready, at priority 7, so there is
+ * always one to return.
  * ------------------------------------------------------------------------- */
 tcb_t *sched_next_thread(void)
 {
@@ -633,11 +607,10 @@ tcb_t *sched_next_thread(void)
     }
 
     if (selected == NULL) {
-        /* No eligible thread — should never happen (per-core idle exists).
-         * Return NULL here; the assembly will write NULL to current_tcb[core]
-         * and spin in a WFI loop until the next SysTick wakes a thread. */
-        spinlock_irq_release(&sched_lock, lock_save);
-        return (tcb_t *)current_tcb[core];
+        /* Cannot happen: each core has an idle thread that never blocks and
+         * cannot be killed.  There is nothing to return to, as cur may be
+         * blocked or freed by now. */
+        panic_halt("\r\n\r\n!!! NO THREAD CAN RUN ON CORE %u !!!\r\n", (unsigned)core);
     }
 
     selected->state = THREAD_RUNNING;
@@ -668,6 +641,8 @@ tcb_t *sched_next_thread(void)
  * ------------------------------------------------------------------------- */
 void isr_systick(void)
 {
+    panic_check();   /* no return if the other core has panicked */
+
     uint32_t core = get_core_num();
     /* PendSV cannot interrupt SysTick, so cur stays current throughout. */
     tcb_t   *cur  = current_tcb[core];
@@ -900,9 +875,9 @@ void sched_start(void)
      *    (not on any stack), so the PSP switch above cannot corrupt them. */
     entry(arg);
 
-    /* Unreachable in normal operation. */
-    /* If entry returns, loop forever (the idle thread never returns). */
-    for (;;) { __wfi(); }
+    /* A thread ends when its function returns.  Others return to thread_exit()
+     * in task.c; this one was called from here (#29). */
+    task_exit(0);
 }
 
 /* -------------------------------------------------------------------------
@@ -973,6 +948,5 @@ void sched_start_core1(void)
     __enable_irq();
 
     entry(arg);
-
-    for (;;) { __wfi(); }
+    task_exit(0);   /* see sched_start() */
 }

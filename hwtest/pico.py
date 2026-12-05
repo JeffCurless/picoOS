@@ -141,10 +141,11 @@ class Pico:  # pylint: disable=too-many-instance-attributes
     # ------------------------------------------------------------------
     # Connection
     # ------------------------------------------------------------------
-    def connect(self, timeout: float = 30.0) -> None:
+    def connect(self, timeout: float = 30.0, shell: bool = True) -> None:
         """Open the serial port (waiting for the board to enumerate after a
-        flash or reboot) and sync with the shell prompt.  If the port drops
-        while we wait (the board was still resetting), start over."""
+        flash or reboot) and sync with the shell prompt, unless shell is False.
+        If the port drops while we wait (the board was still resetting), start
+        over."""
         deadline = time.monotonic() + timeout
         last_err = "no Pico serial port found"
         while time.monotonic() < deadline:
@@ -168,6 +169,8 @@ class Pico:  # pylint: disable=too-many-instance-attributes
                                             args=(self.ser,), daemon=True)
             self._reader.start()
             self.note(f"connected {self.ser.port}")
+            if not shell:
+                return
 
             # The shell prints nothing until it sees DTR (set by the open)
             # and may still be booting: keep poking until a prompt comes back.
@@ -191,10 +194,23 @@ class Pico:  # pylint: disable=too-many-instance-attributes
             time.sleep(0.1)
         self.connect(timeout=timeout)
 
-    def reboot(self, timeout: float = 40.0) -> None:
-        """Run the shell `reboot` and reconnect.  Does not wait for its
-        "Rebooting..." line: the watchdog reset often beats it to the host."""
-        self.start("reboot")
+    def reboot(self, timeout: float = 40.0, force: bool = False) -> None:
+        """Reset the board and reconnect.  Normally with the shell's `reboot`,
+        whose "Rebooting..." line we do not wait for: the watchdog reset often
+        beats it to the host.  With force, through `picotool reboot -f`, which
+        needs no shell and works after a panic."""
+        if force:
+            self.close()
+            self.note("picotool reboot -f")
+            try:
+                r = subprocess.run(["picotool", "reboot", "-f"], capture_output=True,
+                                   text=True, timeout=20.0, check=False)
+            except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+                raise PicoError(f"picotool reboot: {e}") from e
+            if r.returncode != 0:
+                raise PicoError(f"picotool reboot failed:\n{r.stdout}{r.stderr}")
+        else:
+            self.start("reboot")
         self.reconnect(timeout=timeout)
 
     def _port_present(self) -> bool:
