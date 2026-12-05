@@ -25,7 +25,8 @@
  * peak with 32 threads) plus kernel object allocations.  src/CMakeLists.txt
  * sets it per variant (PICOOS_HEAP_KB): 128 KB on RP2350, 96 KB on RP2040,
  * 64 KB on pico_w + Display Pack 2, where the framebuffer and the WiFi/BT
- * stack leave little SRAM.  The default here is for builds that do not go
+ * stack leave little SRAM, and 8 KB more in builds with the access point, for
+ * the WiFi console's buffers.  The default here is for builds that do not go
  * through that file (the host unit tests).
  */
 #ifndef HEAP_SIZE

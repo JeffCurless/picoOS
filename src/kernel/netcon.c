@@ -34,6 +34,7 @@
 
 #include "netcon.h"
 #include "arch.h"
+#include "mem.h"
 #include "syscall.h"
 #include "task.h"
 #include "wifi.h"
@@ -55,7 +56,7 @@
 _Static_assert(TCP_WND < RING, "the receive ring must hold a full TCP window");
 
 /* Ring indexes run freely; index % RING is the position. */
-static uint8_t           s_rx[RING], s_tx[RING];
+static uint8_t          *s_rx, *s_tx;    /* RING bytes each, from netcon_start() */
 static volatile uint32_t s_rx_head, s_rx_tail;
 static volatile uint32_t s_tx_head, s_tx_tail;
 static volatile bool     s_lost;
@@ -308,6 +309,11 @@ int netcon_start(void)
     netcon_stop();
 
     if (!s_thread) {                /* first time: these stay for good */
+        if (s_rx == NULL) {
+            s_rx = kmalloc(2u * RING);
+            if (s_rx == NULL) { return WIFI_ERR_NOMEM; }
+            s_tx = s_rx + RING;
+        }
         s_tx_lock = spin_lock_instance(next_striped_spin_lock_num());
         if (task_create_thread(task_get_kernel_proc(), "netcon", netcon_thread,
                                NULL, PRIORITY, STACK) == NULL) {

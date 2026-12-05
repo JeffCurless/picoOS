@@ -51,6 +51,8 @@ Linker script and memory map
  .bss.superblock_store
                 0x20001400      0x900 fs.c.o
  .bss.tcb_pool  0x20001d00      0x800 task.c.o
+                0x20003400                        __end__ = .
+                0x20040000                        __StackLimit = (ORIGIN (RAM) + LENGTH (RAM))
                 0x1000a000                        PROVIDE (__flash_binary_end = .)
 """
 
@@ -232,7 +234,9 @@ class MemReport(unittest.TestCase):
         path.write_text(MAP, encoding="utf-8")
         mm = mem_report.parse_map(path)
         self.assertEqual(mem_report.chip_from_sram(mm.sram_total), "RP2040")
-        self.assertEqual((mm.data, mm.bss, mm.flash_used), (0x400, 0x3000, 0xA000))
+        self.assertEqual((mm.data, mm.flash_used), (0x400, 0xA000))
+        # The two scratch banks hold the core stacks, so they are never free.
+        self.assertEqual((mm.sram_free, mm.core_stacks), (0x40000 - 0x3400, 0x2000))
         self.assertEqual(mm.symbols, {"FS RAM buffers": 0x1900, "TCB pool": 0x800})
         self.assertEqual(mm.flash_sections, {"text": 0x8000, "data": 0x400})
 

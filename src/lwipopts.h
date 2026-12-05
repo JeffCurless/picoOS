@@ -23,11 +23,11 @@
  * use its own OS abstraction layer, independent of the CYW43 arch variant.
  *
  * Memory budget note (RP2040, 264 KB SRAM):
- *   lwIP pool (MEM_SIZE)        4 KB
- *   PBUF pool (16 × ~556 B)    ~9 KB
- *   TCP/UDP state structs        ~2 KB
+ *   lwIP heap (MEM_SIZE)         4 KB
+ *   PBUF pool (8 × 1535 B)     ~12 KB
+ *   TCP/UDP state structs       ~2 KB
  *   ─────────────────────────────────
- *   Total lwIP overhead         ~15 KB  (within the ~102 KB headroom)
+ *   Total                      ~18 KB
  */
 
 /* ---- Required by lwIP ----------------------------------------------------- */
@@ -43,7 +43,17 @@
 #define MEM_SIZE                    4096    /* lwIP internal heap size          */
 
 /* ---- Packet buffers ------------------------------------------------------- */
-#define PBUF_POOL_SIZE              16      /* number of pre-allocated pbufs    */
+/* Every received packet takes one, whatever its size, as each can hold a full
+ * TCP_MSS.  It goes back as soon as the packet is handled, so only packets that
+ * must wait for others use up the pool.  Both kinds are limited, so that one
+ * sender cannot take all the buffers: by default lwIP would let fragments have
+ * 10, and TCP data that arrives out of order any number. */
+#define PBUF_POOL_SIZE              8
+#define IP_REASS_MAX_PBUFS          4       /* fragments, all senders together:
+                                             * datagrams up to ~5.9 KB          */
+#define MEMP_NUM_REASSDATA          2       /* incomplete datagrams at a time   */
+#define TCP_OOSEQ_MAX_PBUFS         2       /* out of order, per connection; the
+                                             * window is 2 segments anyway      */
 
 /* ---- Protocols ------------------------------------------------------------ */
 #define LWIP_ARP                    1

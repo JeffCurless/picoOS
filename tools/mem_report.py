@@ -27,6 +27,7 @@ _CHIP_SRAM = {
 }
 
 FLASH_ORIGIN = 0x10000000   # XIP base address, same on both chips
+SRAM_ORIGIN = 0x20000000    # main RAM, same on both chips
 
 OTHER = "SDK / other"
 
@@ -62,12 +63,17 @@ class MapError(Exception):
 class MemoryMap:
     """What the report needs from a map file; all sizes in bytes."""
     sram_total: int
-    data: int                   # .data in SRAM
-    bss: int
+    sram_free: int              # the C library heap: what nothing else uses
+    core_stacks: int            # the scratch banks, after main RAM
     symbols: dict[str, int]     # SUBSYSTEMS label -> size
     flash_total: int            # room for the firmware
     flash_used: int
     flash_sections: dict[str, int]      # section name -> size
+
+    @property
+    def data(self) -> int:
+        """Size of .data, which takes as much SRAM as flash."""
+        return self.flash_sections.get("data", 0)
 
 
 def chip_from_sram(total_sram: int) -> str:
@@ -154,15 +160,14 @@ def parse_flash_sections(lines: list[str]) -> dict[str, int]:
     return sizes
 
 
-def parse_sram_sections(lines: list[str]) -> tuple[int, int]:
-    """Sizes of (.data, .bss) in SRAM."""
-    sizes = {"data": 0, "bss": 0}
-    section_re = re.compile(r'^\.(data|bss)\s+0x[0-9a-fA-F]+\s+(0x[0-9a-fA-F]+)')
+def parse_symbol_address(lines: list[str], name: str) -> int:
+    """Address of a symbol in SRAM that the linker script sets, such as
+    "0x2003a7fc   __end__ = ."; 0 if the map does not have it."""
     for line in lines:
-        m = section_re.match(line)
+        m = re.match(rf'^\s+(0x2[0-9a-fA-F]+)\s+{name} = ', line)
         if m:
-            sizes[m.group(1)] = int(m.group(2), 16)
-    return sizes["data"], sizes["bss"]
+            return int(m.group(1), 16)
+    return 0
 
 
 def parse_symbols(lines: list[str]) -> dict[str, int]:
@@ -203,11 +208,18 @@ def parse_map(path: Path) -> MemoryMap:
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     sram_total, flash_total = parse_memory_config(lines)
     flash_used = parse_flash_used(lines)
-    if not (sram_total and flash_total and flash_used):
+    end = parse_symbol_address(lines, "__end__")                # after the globals
+    ram_end = parse_symbol_address(lines, "__StackLimit")       # of main RAM
+    if not (sram_total and flash_total and flash_used and end and ram_end):
         raise MapError(f"{path} is not the linker map of a picoOS build")
-    data, bss = parse_sram_sections(lines)
-    return MemoryMap(sram_total, data, bss, parse_symbols(lines),
-                     parse_fs_start(lines) or flash_total, flash_used, parse_flash_sections(lines))
+    return MemoryMap(
+        sram_total=sram_total,
+        sram_free=ram_end - end,
+        core_stacks=sram_total - (ram_end - SRAM_ORIGIN),
+        symbols=parse_symbols(lines),
+        flash_total=parse_fs_start(lines) or flash_total,
+        flash_used=flash_used,
+        flash_sections=parse_flash_sections(lines))
 
 
 def newest_map() -> Path | None:
@@ -223,7 +235,8 @@ def fmt_row(label: str, size: int, total: int) -> str:
     return f"  {label:<32} {size:>8}   {kb:>7.1f}   {pct:>6.1f} %"
 
 
-def print_table(title: str, total: int, used: int, rows: list[tuple[str, int]]) -> None:
+def print_table(title: str, total: int, used: int, rows: list[tuple[str, int]],
+                free_label: str = "FREE") -> None:
     """Print the rows that are not empty, then what is used and free."""
     sep = "-" * 60
     print(f"\n{title:<18}: {total} bytes ({total // 1024} KB)")
@@ -235,12 +248,12 @@ def print_table(title: str, total: int, used: int, rows: list[tuple[str, int]]) 
             print(fmt_row(label, size, total))
     print(sep)
     print(fmt_row("TOTAL USED", used, total))
-    print(fmt_row("FREE", total - used, total))
+    print(fmt_row(free_label, total - used, total))
 
 
 def report_brief(mm: MemoryMap) -> None:
     """Print the one-line summary."""
-    sram_used = mm.data + mm.bss
+    sram_used = mm.sram_total - mm.sram_free
     print(f"[{chip_from_sram(mm.sram_total)}]  "
           f"Flash: {mm.flash_used / 1024:.1f} / {mm.flash_total / 1024:.1f} KB used "
           f"({100.0 * mm.flash_used / mm.flash_total:.1f} %)  |  "
@@ -261,8 +274,10 @@ def report(path: Path, mm: MemoryMap) -> None:
     labels = dict.fromkeys(label for _, label in SUBSYSTEMS)    # once each, in order
     rows = [(label, mm.symbols.get(label, 0)) for label in labels]
     rows.append((".data (init'd globals)", mm.data))
-    rows.append((OTHER, mm.bss - sum(mm.symbols.values())))
-    print_table("SRAM total", mm.sram_total, mm.data + mm.bss, rows)
+    rows.append(("Core stacks (scratch banks)", mm.core_stacks))
+    used = mm.sram_total - mm.sram_free
+    rows.append((OTHER, used - sum(size for _, size in rows)))
+    print_table("SRAM total", mm.sram_total, used, rows, "FREE (C library heap)")
     print()
 
 

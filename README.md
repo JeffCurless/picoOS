@@ -368,16 +368,17 @@ python3 tools/mem_report.py --map builds/pico2w/src/pico2wos_D-v0.3.9.elf.map
 python3 tools/mem_report.py builds/pico/src/picoos_D-v0.3.9.elf.map --brief
 ```
 
-RP2040 breakdown for `picoos_D-v0.3.4` (Pico with Display Pack, no WiFi):
+RP2040 breakdown for `picoos_D-v0.7.2` (Pico with Display Pack, no WiFi):
 
 | Region | Size |
 |--------|------|
-| Kernel heap (thread stacks + objects) | 64 KB |
+| Kernel heap (thread stacks + objects) | 96 KB |
 | Display framebuffer (RGB332, 240×135) | ~32 KB |
 | FS write buffer + superblock cache | ~6 KB |
 | .data, TCB/PCB pools, VFS tables | ~10 KB |
-| SDK / other | ~6 KB |
-| **Available headroom** | ~146 KB |
+| Core stacks (scratch banks) | 8 KB |
+| SDK / other | ~15 KB |
+| **Free** (C library heap) | ~97 KB |
 
 Without `PICOOS_DISPLAY_ENABLE`, the 32 KB framebuffer is reclaimed.  The WiFi/BT builds add the CYW43 driver, lwIP and BTstack, which take a large share of the headroom.  RP2350 boards have 520 KB total SRAM so headroom is substantially larger.
 
@@ -402,7 +403,7 @@ python3 tools/console.py --help
 
 ### `tools/mem_report.py`
 
-Parses the linker map produced by every build and prints an SRAM usage breakdown by subsystem.  Flash is given as a share of the 1 MB before the filesystem, which is all the firmware can use; a build that needs more stops at the link.  The map file is named after the board, display variant, and version (e.g. `builds/pico/src/picoos_D-v0.3.9.elf.map`).
+Parses the linker map produced by every build and prints an SRAM usage breakdown by subsystem.  Its free SRAM is what the C library heap gets; the two 4 KB scratch banks hold the core stacks and count as used.  Flash is given as a share of the 1 MB before the filesystem, which is all the firmware can use; a build that needs more stops at the link.  The map file is named after the board, display variant, and version (e.g. `builds/pico/src/picoos_D-v0.3.9.elf.map`).
 
 ```bash
 python3 tools/mem_report.py builds/pico/src/picoos_D-v0.3.9.elf.map        # positional path
