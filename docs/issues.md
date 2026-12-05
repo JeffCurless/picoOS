@@ -1,8 +1,8 @@
 # picoOS Outstanding Issues
 
-Known bugs and loose ends in picoOS, as of v0.5.3 (2026-11-19). Every entry was
-checked against the code at that version. #47 to #54 came from a review of
-v0.6.2 (2026-12-04).
+Known bugs and loose ends in picoOS, as of v0.7.4 (2026-12-05), when the open
+entries were checked against the code again. The list was started at v0.5.3
+(2026-11-19); #47 to #54 came from a review of v0.6.2 (2026-12-04).
 
 This is a different list from [imperfections.md](imperfections.md). An
 imperfection is a deliberate simplification left for students to improve. An
@@ -109,7 +109,7 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
-| 38 | Duplicated code: each `_dbg` lock variant in `sync.c` copied its function's wait loop, the queue functions copied the ring copy, and `fs write`/`fs append` each joined their arguments. One copy of each now | 0.7.4 | |
+| 38 | Duplicated code: each `_dbg` lock variant in `sync.c` copied its function's wait loop, the queue functions copied the ring copy, and `fs write`/`fs append` each joined their arguments. One copy of each now | 0.7.4 | 47acdb4 |
 | 53 | WiFi console: a line or `fs write` one computer left unfinished was continued by the next, which also got input the first had sent and the shell had not read; `console.py --host` did not notice a reset board until something was typed | 0.7.3 | 265267b |
 | 52 | DHCP server: with all addresses taken, a new computer got the address of one still joined; a declined address was offered again and again | 0.7.3 | 265267b |
 | 51 | `mem_report.py` counted the core stacks as free SRAM; the WiFi packet pool was twice as large as needed, and one sender could take all of it; the WiFi console's buffers were there even if it never ran | 0.7.2 | 15409b0 |

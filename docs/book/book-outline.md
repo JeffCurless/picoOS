@@ -1,4 +1,7 @@
 # picoOS: Building an Operating System from Scratch
+
+> **Historical — not maintained.** Planning notes from the v0.3.x era, kept for the record. Many facts here are out of date (file names, limits, APIs, and `docs/expandfilesystem.md`, which no longer exists). The book, `learning-operating-systems-with-picoos.md`, and the other files in `docs/` are current.
+
 ## Complete Book Outline
 
 ---

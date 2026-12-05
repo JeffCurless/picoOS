@@ -18,7 +18,8 @@ Your project supplies two things picoOS does not: an **app table** (the list of 
 
 ## Prerequisites
 
-- Raspberry Pi Pico SDK installed (tested with SDK 1.5+).  Set `PICO_SDK_PATH` to its location, or adjust the path in the build script.
+- Raspberry Pi Pico SDK 2.x installed (picoOS is tested with 2.3.1).  Set `PICO_SDK_PATH` to its location, or adjust the path in the build script.
+- The exact picotool version that SDK requires (2.3.0 for SDK 2.3.1), with `PICOTOOL_FETCH_FROM_GIT_PATH` pointing at it: the SDK needs it to make the `.uf2`.  See "Install a matching picotool" in [setup.md](setup.md#install-a-matching-picotool).
 - `cmake` 3.13+ (3.18+ to apply the picoOS warning set to your app sources, see Step 4), `make`, `gcc-arm-none-eabi`, `python3`.
 - A GitHub account (or any git remote) to host your project repo.
 
@@ -76,7 +77,7 @@ mkdir apps
 
 ### `apps/myapp.h`
 
-Declare your application entry function.  Every picoOS application has the same signature: a single `void *arg` parameter that is currently unused but reserved for future use.
+Declare your application entry function.  Every picoOS application has the same signature: a single `void *arg` parameter.  It is `NULL`, except after `run <app> <word>`, which passes a copy of `<word>` on the kernel heap that the app must `kfree()` (see "Passing an argument" in [application.md](application.md#passing-an-argument)).
 
 ```c
 #ifndef APPS_MYAPP_H
@@ -316,7 +317,7 @@ Make it executable:
 chmod +x build
 ```
 
-The output `.uf2` files land in `build_${board}_${disp}/picoOS/src/` (CMake nests the subdirectory under the picoOS path) and are then copied to `kits/`.  The naming follows picoOS convention — board name + display suffix + version — for example `picoos_D2-v0.3.9.uf2`.
+The output `.uf2` files land in `build_${board}_${disp}/picoOS/src/` (CMake nests the subdirectory under the picoOS path) and are then copied to `kits/`.  The naming follows picoOS convention — board name + display suffix + version — for example `picoos_D2-v0.7.4.uf2`.
 
 ---
 
@@ -356,7 +357,7 @@ Flash the appropriate `.uf2` to your Pico:
 1. Hold **BOOTSEL** while plugging in USB.  The Pico mounts as a mass-storage drive.
 2. Copy the `.uf2` to the drive:
    ```bash
-   cp kits/picoos_D-v0.3.9.uf2 /media/$USER/RPI-RP2/
+   cp kits/picoos_D-v0.7.4.uf2 /media/$USER/RPI-RP2/
    ```
 3. The Pico reboots automatically.
 
@@ -377,7 +378,7 @@ Kill the app with `killproc <pid>` (find the PID with `ps`; apps started with `r
 
 ## Building with the picoOS built-in demo apps
 
-The picoOS repo ships demonstration apps — **producer**, **consumer** and **sensor** (inter-process communication with message queues and semaphores) and **pi** (a dual-core Monte Carlo benchmark).  These are useful for smoke-testing the kernel on new hardware or as reference code.
+The picoOS repo ships demonstration apps — **producer**, **consumer** and **sensor** (inter-process communication with message queues and semaphores), **pi** (a dual-core Monte Carlo benchmark) and **hwtest** (the device side of the hardware test suite).  These are useful for smoke-testing the kernel on new hardware or as reference code.
 
 The project `CMakeLists.txt` exposes a project-owned flag `MYPROJECT_DEMO` (rename this to match your project).  Pass it to `cmake` to swap in the picoOS demo apps:
 
@@ -393,7 +394,7 @@ make -j$(nproc) -C build_pico_demo
 When `MYPROJECT_DEMO=ON`:
 - `picoOS/src/apps/demo.c` is compiled (defines `app_table[]` with the demo apps).
 - Your project's `apps/app_table.c` is **not** compiled — `PICOOS_APP_SOURCES` is not set.
-- The shell `run` command offers `producer`, `consumer`, `sensor` and `pi`.
+- The shell `run` command offers `producer`, `consumer`, `sensor`, `pi` and `hwtest`.
 
 On WiFi boards (`picow`, `pico2w`) the `scantest` on-device test is also included.
 

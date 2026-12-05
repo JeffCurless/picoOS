@@ -136,8 +136,10 @@ Jeff Curless · November 2026
     - [15.3 The triple buffer](#s-15-3)
     - [15.4 Two locks, and why](#s-15-4)
     - [15.5 Testing a race on purpose](#s-15-5)
-    - [15.6 Try this (W boards)](#s-15-6)
-    - [15.7 Think about it](#s-15-7)
+    - [15.6 The board's own network](#s-15-6)
+    - [15.7 A second console](#s-15-7)
+    - [15.8 Try this (W boards)](#s-15-8)
+    - [15.9 Think about it](#s-15-9)
 - [Chapter 16 — The Imperfections: Projects for the Reader](#ch-16)
     - [16.1 How to approach a project](#s-16-1)
     - [16.2 The projects](#s-16-2)
@@ -153,7 +155,7 @@ Jeff Curless · November 2026
 <a id="ch-p"></a>
 ## Preface
 
-picoOS is a small dual-core operating system for the Raspberry Pi Pico family. It fits in about 13,500 lines of C and one short file of assembly. It was written with two goals in mind.
+picoOS is a small dual-core operating system for the Raspberry Pi Pico family. It fits in about 16,500 lines of C and one short file of assembly. It was written with two goals in mind.
 
 The first is practical. picoOS is the operating system its author uses for personal Pico projects. Two of them run on it today:
 
@@ -203,7 +205,7 @@ Keep a Pico plugged in and a terminal open while you read. An operating system i
 - `$ ./build pico` — a command typed on your computer.
 - **RP2040** means the original Pico and Pico W; **RP2350** means the Pico 2 and Pico 2 W.
 
-This edition describes picoOS v0.6.2.
+This edition describes picoOS v0.7.4.
 
 <a id="ch-1"></a>
 ## Chapter 1 — Getting Started
@@ -256,7 +258,7 @@ From the picoOS directory:
 ./build             # builds all 12 variants
 ```
 
-`build` is a script, not a folder. Never delete it. picoOS treats every compiler warning in its own code as an error, so a build either finishes cleanly or stops at the first variant with a problem and prints `BUILD FAILED`. Each board is compiled in its own `builds/<board>_<variant>/` directory, and the finished images are copied to `kits/`. A file name such as `picoos_D-v0.6.2.uf2` means: pico board, Display Pack build (`_D`), version 0.6.0. `_D2` means Display Pack 2; no suffix means no display.
+`build` is a script, not a folder. Never delete it. picoOS treats every compiler warning in its own code as an error, so a build either finishes cleanly or stops at the first variant with a problem and prints `BUILD FAILED`. Each board is compiled in its own `builds/<board>_<variant>/` directory, and the finished images are copied to `kits/`. A file name such as `picoos_D-v0.7.4.uf2` means: pico board, Display Pack build (`_D`), version 0.7.4. `_D2` means Display Pack 2; no suffix means no display.
 
 <a id="s-1-4"></a>
 ### 1.4 Flash
@@ -279,7 +281,7 @@ The script finds the Pico by its USB ID. You should see a banner like this:
 
 ```
 =======================================================
-picoOS  v0.6.2
+picoOS  v0.7.4
 
   Platform : RP2040, dual ARM Cortex-M0+ (133 MHz max)
   Options  : DISPLAY_PACK
@@ -379,6 +381,7 @@ The choices are CMake options, declared and explained at the top of `src/CMakeLi
 | --- | --- | --- |
 | `PICO_BOARD` | — | `pico`, `picow`, `pico2` or `pico2w`. Picks the chip, the memory sizes and whether the CYW43 radio is there. WiFi is built in exactly when the board has the radio. |
 | `PICOOS_BT_ENABLE` | ON | Bluetooth scanning on a W board. OFF keeps WiFi and drops Bluetooth and its BTstack library. |
+| `PICOOS_WIFI_AP` | empty | The board's own WiFi network on a W board: access point, DHCP server and the shell over WiFi (Chapter 15). Empty means on, except on a Pico W with a Display Pack 2, which lacks the RAM; ON or OFF overrides that. |
 | `PICOOS_DISPLAY_ENABLE` | ON | The Display Pack driver: screen, four buttons and `/dev/display`. OFF removes everything below it. |
 | `PICOOS_DISPLAY_PACK2` | OFF | Drive the 320×240 Display Pack 2 instead of the 240×135 Display Pack. |
 | `PICOOS_LED_ENABLE` | ON | The pack's RGB LED and `/dev/led`. |
@@ -413,7 +416,7 @@ cmake -B builds/picow_nobt -DPICO_BOARD=picow \
 make -j4 -C builds/picow_nobt
 ```
 
-CMake prints a summary of the options it settled on, and the boot banner's `Options` line shows what the image contains. Check it, because the file name records only the board and the display: this image is called `picowos-v0.6.2.uf2`, the same as the standard Pico W build with Bluetooth.
+CMake prints a summary of the options it settled on, and the boot banner's `Options` line shows what the image contains. Check it, because the file name records only the board and the display: this image is called `picowos-v0.7.4.uf2`, the same as the standard Pico W build with Bluetooth.
 
 <a id="s-2-6"></a>
 ### 2.6 Three words you will meet everywhere
@@ -991,7 +994,7 @@ Both cores call `kmalloc()`. If both walked and split the same free block at the
 - `pico> mem`, then `run producer`, `run consumer`, `run sensor`, and `mem` again. How much did each thread cost?
 - Kill one in the middle (`kill <tid>`), start a different one, and look at "Largest free".
 - Run the host tests with `./build tests`. Read `tests/mem/` to see a fragmentation test that needs no hardware.
-- Run `python3 tools/mem_report.py builds/pico_D/src/picoos_D-v0.5.4.elf.map` and find the heap array.
+- Run `python3 tools/mem_report.py builds/pico_D/src/picoos_D-v0.7.4.elf.map` and find the heap array.
 
 <a id="s-7-10"></a>
 ### 7.10 Think about it
@@ -1077,7 +1080,7 @@ For longer waits, a thread should **sleep**, not spin: leave the CPU so another 
 | Event flags `event_flags_t` | up to 32 yes/no conditions | `event_flags_set()`, `event_flags_wait(mask, all)` |
 | Message queue `mqueue_t` | a queue of up to 16 messages | `mqueue_send()`, `mqueue_recv()` (Chapter 9) |
 
-Each one is a small struct of ordinary memory: some state, plus a list of waiting threads. A spinlock guards that memory for a few dozen cycles at a time. Here is the whole mutex lock:
+Each one is a small struct of ordinary memory: some state, plus a list of waiting threads. A spinlock guards that memory for a few dozen cycles at a time. Here is the whole mutex lock, slightly shortened. In `sync.c` the loop is `mutex_lock_at()`, which `kmutex_lock()` calls; the extra file and line arguments serve the deadlock detector of 8.9.
 
 ```c
 void kmutex_lock(kmutex_t *m) {
@@ -1159,7 +1162,7 @@ primitive's lock  ->  sched_lock  ->  heap_lock
 
 No code path takes them in the other direction. `task_lock` is a **leaf**: nothing takes another lock while holding it. `task.c` calls `kmalloc()` and `kfree()` only before or after its critical section.
 
-picoOS also has a debugging aid. Build with `-DPICOOS_LOCK_DEBUG=ON` and every blocking lock records which file and line took it. If a thread stays BLOCKED longer than 5 seconds, the kernel halts and prints the waiting thread, the lock and where its holder took it.
+picoOS also has a debugging aid. Build with `-DPICOOS_LOCK_DEBUG=ON` and every blocking lock records which file and line took it. If a thread stays BLOCKED longer than 5 seconds, the kernel halts and prints the waiting thread, the lock and the line where it waits. For a mutex it also names the holder and the line where the holder took it; a semaphore or a queue has no owner to name. The hardware tests include a deliberate deadlock: on a debug build, `run hwtest deadlock` makes one thread keep a mutex while a second waits for it, and the report appears five seconds later. Each `_dbg` entry point runs the very same wait loop as the normal call, so the debug build tests the code that ships.
 
 <a id="s-8-10"></a>
 ### 8.10 Priority inversion
@@ -1181,7 +1184,7 @@ The cure is a picoOS mutex in front of the SDK's lock, so that the *thread* wait
 picoOS's mutex is simple on purpose. Each of these is a deliberate teaching point:
 
 - **Not recursive.** If a thread locks a mutex it already holds, it waits for itself forever.
-- **No owner check on unlock.** Any thread can unlock any mutex.
+- **Unlock by the wrong thread is refused, quietly.** `kmutex_unlock()` returns `false` to a thread that is not the owner (8.5), but nothing makes the caller look at the result. A misplaced unlock is a bug that goes unnoticed.
 - **Killing a lock holder.** Freeing a thread that holds a mutex would leave the mutex locked for good, so `kill` only marks it. It keeps running, and dies inside its last `kmutex_unlock()`. The price: a thread that never unlocks can never be killed.
 - **Killing a waiter.** A thread killed while it waits is taken out of the waiter list and freed at once (8.5). The kill has to take the lock's spinlock first, then the scheduler's, in the same order as every other path. If the thread is in the middle of blocking on the other core, the kill yields and tries again a moment later.
 - **A race that was real.** Between `spinlock_irq_release()` and the context switch in `kmutex_lock()`, the thread is still running on its core. If the other core woke it in that tiny window, the scheduler could start it on the second core while it was still on the first: two cores on one stack. `docs/locking.md` listed this as a suspected race, and it is now fixed. The scheduler records each core's running thread under `sched_lock`, and `sched_next_thread()` skips a READY thread that is still current on the other core. Note what the bug was: every step held the right lock, but READY did not mean "not running". A test that hammers one mutex from both cores is still worth writing.
@@ -1547,7 +1550,7 @@ The shell is an ordinary thread that reads a line, splits it into words, and cal
 `shell_run()` in `src/shell/shell.c` loops forever:
 
 1. Print `pico> `.
-2. Read characters one at a time until Enter, up to 128 characters (`SHELL_LINE_MAX`).
+2. Read characters one at a time until Enter, up to 127 characters (`SHELL_LINE_MAX` is 128, and the last byte holds the NUL that ends the string).
 3. Split the line on spaces into at most 8 words (`SHELL_ARGC_MAX`), giving `argc` and `argv` like a C `main()`.
 4. Find the command whose name matches `argv[0]` and call its handler.
 
@@ -1715,7 +1718,7 @@ run: started 'ticker' as PID 100 TID 4
 | Shell stops responding | your threads never sleep, run at priority 0 or 1 (more urgent than the shell), and keep both cores busy |
 | build stops: `no previous prototype for 'ticker'` | `ticker.c` does not include `ticker.h`; every warning is an error |
 | build stops: `format '%u' expects … 'long unsigned int'` | a `uint32_t` passed to `%u`; on ARM it is `unsigned long`, so cast it: `(unsigned)x` |
-| `run: cannot create thread (pool or heap full, …)` | 32 threads already exist, the heap has no block as big as the stack, or `stack_size` is below 256 B |
+| `run: app 'myapp' not started: thread table or heap full, or stack_size below MIN_STACK_SIZE` | 32 threads already exist, the heap has no block as big as the stack, or `stack_size` is below 256 B |
 | Heap shrinks every run | `arg` was not freed, or a buffer from `kmalloc()` was not |
 | Hang forever on a queue | the other side never started, or re-initialised the queue (Chapter 9) |
 
@@ -1750,7 +1753,7 @@ Printing this message is harder than it looks. `printf()` takes locks, and their
 <a id="ch-15"></a>
 ## Chapter 15 — Radios: WiFi, Bluetooth and the Triple Buffer
 
-The Pico W and Pico 2 W carry a CYW43 radio chip for WiFi and Bluetooth. For an OS, the radio is interesting because it produces data from an **interrupt**, at times of its own choosing, while threads on two cores want to read it. Getting that hand-over right is the last and hardest concurrency problem in the book.
+The Pico W and Pico 2 W carry a CYW43 radio chip for WiFi and Bluetooth. For an OS, the radio is interesting because it produces data from an **interrupt**, at times of its own choosing, while threads on two cores want to read it. Getting that hand-over right is the last and hardest concurrency problem in the book. The chapter ends with the board turned into a small network of its own, with an address server and a shell you can reach over the air.
 
 <a id="s-15-1"></a>
 ### 15.1 Who runs the radio code
@@ -1804,16 +1807,65 @@ The app sleeps in `wifi_scan_wait()` on event flags (`CONT_EV_READY | CONT_EV_ST
 Races are hard to test because they rarely happen. picoOS includes a test that makes one happen. `./build wifi` builds two extra `_INJ` images with `PICOOS_SCAN_RACE_INJECT`, which deliberately reopens the race. `run scantest raw` hammers the buffers through the deprecated pointer getters and reports PASS on a normal build and FAIL on the injected one. `run scantest`, which copies under the lock, passes on both. A test that has never been seen to fail proves little; this one is checked both ways.
 
 <a id="s-15-6"></a>
-### 15.6 Try this (W boards)
+### 15.6 The board's own network
+
+So far the radio has only listened. `wifi ap` turns it around: the board becomes an **access point**, a WiFi network of its own that a laptop or phone can join.
+
+```
+pico> wifi ap picoOS-test testpass1 6
+Access point on: 192.168.77.1 port 7777, 0 joined, console free
+```
+
+The name, the password (8 to 63 characters, WPA2) and the channel (1 to 11) are the only settings. A robot in a field, or a board on a desk with no network nearby, can now be reached over the air. Three pieces make that work, and each one is a small lesson.
+
+**The radio side** is the CYW43 driver's: `wifi_ap_start()` in `src/kernel/wifi_ap.c` gives it the name, password and channel, and sets the board's address to 192.168.77.1 on a /24 network. The board can stay joined to another network with `wifi connect` at the same time. The access point's network leads nowhere, so `wifi_ap_start()` gives the default route back to the other one.
+
+**Addresses come from DHCP.** A computer that joins a network asks for an address by broadcasting a DHCP request, and something on the network must answer. Here that something is the board. picoOS splits its DHCP server in two:
+
+| Half | File | Knows about |
+| --- | --- | --- |
+| the packet half | `src/kernel/dhcpd.c` | DHCP messages and 8 leases (.10 to .17). No lwIP, no locks, no clock |
+| the network half | `src/kernel/wifi_ap.c` | the UDP socket on port 67, the radio, who has joined |
+
+The packet half turns one request into one reply and does nothing else, so `tests/dhcpd` runs it on the PC, feeding it 200,000 damaged packets under the address sanitizer. The network half is a callback in the async context (15.1) that copies the packet out, calls `dhcpd_handle()` and broadcasts the answer. Splitting a module into a pure part that can be tested anywhere and a thin part that touches the hardware is worth copying in your own code.
+
+Eight addresses is few, and computers often leave without saying so, which leaves their lease behind. When every address is taken, the server reuses the lease of a computer that has left, the one quiet longest first. To know who has left, it needs the list of computers still joined. Asking the radio for that list waits for the chip, and the DHCP callback runs *inside* the chip's packet handling, so it must not wait for the chip. So `wifi-poll` asks once a second (`wifi_ap_poll()`) and keeps the answer for the callback. Until the first answer the server reuses no one's address. Version 0.7.3 fixed a bug here: with all leases taken, a new computer could get the address of one still joined, and two computers then answered to the same address. `wifi ap leases` prints the table, with each lease's age and whether its computer is `joined` or has `left`.
+
+<a id="s-15-7"></a>
+### 15.7 A second console
+
+Once a laptop has joined, it can reach the shell. `netcon.c` listens on TCP port 7777 of the board's own network, and `python3 tools/console.py --host 192.168.77.1` connects to it. There is no log-in: the WiFi password is the lock, so the console never listens on a network joined with `wifi connect`.
+
+The interesting part is how the shell learns about it. It does not. The Pico SDK lets a program add **stdio drivers**: a pair of functions that `printf()` and `getchar()` call besides the USB ones. `netcon.c` registers one, so everything the shell prints goes to USB *and* to the laptop, and characters typed on either reach the shell. No command had to change.
+
+The hard part is that those two functions are called by whichever thread prints, with the SDK's print lock held, and they must never wait. A thread that waited there for a slow network would hold up every other thread that prints. So the network and the printing threads meet in two **rings** of 4 KB each:
+
+| Ring | Written by | Read by | Lock |
+| --- | --- | --- | --- |
+| transmit | any thread that prints | the `netcon` thread, which hands it to TCP | an SDK spinlock: many writers |
+| receive | the TCP callback (async context) | the shell | none: one writer, one reader |
+
+The `netcon` thread (priority 3, in the kernel process) is the only one that calls lwIP, between `wifi_lwip_begin()` and `wifi_lwip_end()` (8.11). If the network falls behind and the transmit ring fills, output is dropped, not waited for, and the laptop sees `[some output was lost]` once there is room again. A thread that prints loses some text; it never stops. Compare the USB console of 8.11, which waits up to a second: two answers to the same question, chosen by which is worse for that device.
+
+Only one computer at a time may use the console; another is told `[another computer is connected]` and turned away. The same computer connecting again replaces its old connection, and one that vanishes without a word is dropped after about 15 seconds by TCP keepalive. Each new connection starts clean. The transmit ring is emptied, input the last computer sent but the shell never read is skipped, and `netcon_session()` changes so the shell throws away a half-typed line. Before 0.7.3 a line one computer left unfinished was finished by the next one's typing: a reminder that a *session* is state, and state left over from one user must not leak to the next.
+
+The access point, the DHCP server and the console cost about 9 KB of SRAM and 6 KB of flash. They are built in on every W board except a Pico W with a Display Pack 2, whose framebuffer leaves no room; `PICOOS_WIFI_AP` (2.5) overrides that. `docs/wifi-ap-testing.md` is the test plan used for them, with cases for a laptop that joins and leaves.
+
+<a id="s-15-8"></a>
+### 15.8 Try this (W boards)
 
 - `pico> wifi scan`, then `pico> wifi watch` for continuous windows. `pico> bt scan` and `pico> bt watch` do the same for Bluetooth.
 - Run `python3 tools/scantest.py --raw` on a normal image, then on an `_INJ` image. Then run it without `--raw` on the `_INJ` image.
+- `pico> wifi ap picoOS-test testpass1 6`, join the network from a laptop or phone, and run `pico> wifi ap leases`. Leave the network, wait two seconds and look again.
+- From the laptop, `python3 tools/console.py --host 192.168.77.1`. Type `ps` on the laptop and watch the answer appear on the USB console too. Start `run sensor` and close the laptop's lid: how long until `wifi ap` says `console free`?
 
-<a id="s-15-7"></a>
-### 15.7 Think about it
+<a id="s-15-9"></a>
+### 15.9 Think about it
 
 1. Could the triple buffer work with two lists? What would the app or the interrupt have to do while the other held a list?
 2. `dropped` tells you windows were lost. How would you use it to decide whether your app is too slow?
+3. The WiFi console drops output when the network falls behind, and the USB console waits up to a second. When would you want the opposite choice for each?
+4. The console's only lock is the WiFi password. What could someone on the network do with the shell? What would a log-in need, on a board with no keyboard of its own and only 127-character lines?
 
 <a id="ch-16"></a>
 ## Chapter 16 — The Imperfections: Projects for the Reader
@@ -1833,7 +1885,7 @@ Every shortcut you met in this book is a project waiting to be done. Each one be
 
 | Project | Where | Chapter | Difficulty |
 | --- | --- | --- | --- |
-| Owner check and "already locked" panic in `kmutex_t` | `sync.c` | 8 | Low |
+| "Already locked" panic (or a recursive mutex) in `kmutex_t` | `sync.c` | 8 | Low |
 | Add a size footer to heap blocks so `kfree()` merges backward in one step | `mem.c` | 7 | Low |
 | Move `/dev/flash` and `/dev/gpio` read/write from stubs to real functions | `dev.c` | 11 | Medium |
 | Sorted sleep queue instead of scanning 32 TCBs every millisecond | `sched.c` | 5 | Medium |
@@ -1848,7 +1900,7 @@ Every shortcut you met in this book is a project waiting to be done. Each one be
 | Buddy or slab allocator | `mem.c` | 7 | High |
 | Real system calls: `svc` trap plus RP2350 MPU regions per process | `syscall.c`, `sched_asm.S` | 10 | High |
 
-`docs/imperfections.md` in the repository describes twelve of them in more depth, with file and line numbers and the SRAM each fix saves or costs.
+`docs/imperfections.md` in the repository describes them in more depth (seventeen entries, one of them already fixed), with file and line numbers and the SRAM each fix saves or costs.
 
 <a id="s-16-3"></a>
 ### 16.3 A last word
@@ -1917,7 +1969,7 @@ The goal was never a perfect operating system. It was to make each design decisi
 | `FS_MAX_FILES` | 64 (RP2040) / 127 (RP2350) | `CMakeLists.txt` |
 | File size | 4 KB | `fs.h` |
 | File name | 15 characters | `fs.h` |
-| Shell commands / line / words | 32 / 128 chars / 8 | `shell.h` |
+| Shell commands / line / words | 32 / 127 chars / 8 | `shell.h` |
 
 <a id="s-a-3"></a>
 ### A.3 Where to look
@@ -1928,7 +1980,8 @@ The goal was never a perfect operating system. It was to make each design decisi
 | how the next thread is chosen | `sched_next_thread()` in `sched.c` |
 | how registers are swapped | `isr_pendsv` in `sched_asm.S` |
 | how memory is allocated | `kmalloc()`, `kfree()` in `mem.c` |
-| how locks work | `kmutex_lock()` in `sync.c`, and `docs/locking.md` |
+| how locks work | `mutex_lock_at()` in `sync.c`, and `docs/locking.md` |
+| how the shell reaches WiFi | `netcon.c`, and `dhcpd.c` for the addresses |
 | how files are saved | `fs_close()` in `fs.c` |
 | how an app is launched | `cmd_run()` in `shell.c` |
 | every function an app may call | `docs/picoOS_API.md` |
@@ -1944,11 +1997,12 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 **A**
 
+- access point — [2.5](#s-2-5), [7.5](#s-7-5), [15.6](#s-15-6), [15.7](#s-15-7), [15.8](#s-15-8), [A.2](#s-a-2)
 - affinity — [4.1](#s-4-1), [5.3](#s-5-3), [6.3](#s-6-3), [8.13](#s-8-13), [9.2](#s-9-2), [12.5](#s-12-5)
 - applications, writing — [14](#ch-14), [14.1](#s-14-1), [14.2](#s-14-2), [14.3](#s-14-3), [14.4](#s-14-4), [14.5](#s-14-5)
 - `app_table[]` — [5.2](#s-5-2), [7.10](#s-7-10), [14.1](#s-14-1), [14.3](#s-14-3), [A.2](#s-a-2)
 - `arch.h` — [14.1](#s-14-1)
-- async context (SDK) — [15.1](#s-15-1), [15.4](#s-15-4)
+- async context (SDK) — [15.1](#s-15-1), [15.4](#s-15-4), [15.6](#s-15-6), [15.7](#s-15-7)
 - `AUTORUN=` — [4.2](#s-4-2), [13.4](#s-13-4), [13.5](#s-13-5)
 
 **B**
@@ -1956,7 +2010,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - back-pressure — [9.1](#s-9-1)
 - banner, boot — [1.5](#s-1-5), [1.6](#s-1-6), [1.7](#s-1-7), [2.5](#s-2-5), [3.2](#s-3-2), [3.5](#s-3-5)
 - BLOCKED state — [4.5](#s-4-5), [8.5](#s-8-5), [8.9](#s-8-9), [9.1](#s-9-1), [9.2](#s-9-2)
-- Bluetooth — [P](#ch-p), [1.1](#s-1-1), [2.2](#s-2-2), [2.5](#s-2-5), [6.2](#s-6-2), [13.2](#s-13-2), [15](#ch-15), [15.1](#s-15-1), [15.6](#s-15-6)
+- Bluetooth — [P](#ch-p), [1.1](#s-1-1), [2.2](#s-2-2), [2.5](#s-2-5), [6.2](#s-6-2), [13.2](#s-13-2), [15](#ch-15), [15.1](#s-15-1), [15.8](#s-15-8)
 - boot sequence — [3](#ch-3), [3.1](#s-3-1), [3.2](#s-3-2), [3.4](#s-3-4)
 - BOOTSEL — [1.4](#s-1-4), [13.3](#s-13-3)
 - boundary-tag allocator — [7.5](#s-7-5)
@@ -1972,7 +2026,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - coalescing — [7.5](#s-7-5)
 - conditional compilation (`#ifdef`) — [2.5](#s-2-5), [16.1](#s-16-1)
 - `config.txt` — [4.2](#s-4-2), [13.4](#s-13-4), [13.5](#s-13-5)
-- `console.py` — [1.5](#s-1-5), [12.8](#s-12-8)
+- `console.py` — [1.5](#s-1-5), [12.8](#s-12-8), [15.7](#s-15-7), [15.8](#s-15-8)
 - context switch — [3.3](#s-3-3), [4.1](#s-4-1), [5.5](#s-5-5), [6.1](#s-6-1)
 - cooperative scheduling — [5.1](#s-5-1)
 - copy-on-write — [12.7](#s-12-7), [16.2](#s-16-2)
@@ -1981,17 +2035,18 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - critical section — [8.1](#s-8-1), [8.2](#s-8-2), [8.4](#s-8-4), [8.5](#s-8-5), [8.9](#s-8-9)
 - cross-compiler — [1.2](#s-1-2)
 - `current_tcb[]`, `CURRENT_TCB` — [3.4](#s-3-4), [5.5](#s-5-5), [6.1](#s-6-1), [8.5](#s-8-5), [9.2](#s-9-2)
-- CYW43 radio — [2.5](#s-2-5), [15](#ch-15)
+- CYW43 radio — [2.5](#s-2-5), [15](#ch-15), [15.6](#s-15-6)
 
 **D**
 
-- deadlock — [2.5](#s-2-5), [8.8](#s-8-8), [8.9](#s-8-9), [8.11](#s-8-11)
+- deadlock — [2.5](#s-2-5), [8.5](#s-8-5), [8.8](#s-8-8), [8.9](#s-8-9), [8.11](#s-8-11)
 - `dev_console_poll()` — [5.4](#s-5-4), [6.2](#s-6-2)
 - `device_t` — [11.1](#s-11-1)
 - `dev_ioctl()` — [8.13](#s-8-13), [10.4](#s-10-4), [11.2](#s-11-2), [14.1](#s-14-1), [14.2](#s-14-2)
+- DHCP — [2.5](#s-2-5), [15.6](#s-15-6), [15.7](#s-15-7), [A.3](#s-a-3)
 - Dijkstra, Edsger — [8.6](#s-8-6)
-- Display Pack — [P](#ch-p), [1.1](#s-1-1), [1.3](#s-1-3), [2.4](#s-2-4), [2.5](#s-2-5), [4.2](#s-4-2), [7.3](#s-7-3), [7.5](#s-7-5), [7.10](#s-7-10), [11.1](#s-11-1), [13.3](#s-13-3), [13.4](#s-13-4), [A.2](#s-a-2)
-- `dropped` counter — [15.3](#s-15-3), [15.7](#s-15-7)
+- Display Pack — [P](#ch-p), [1.1](#s-1-1), [1.3](#s-1-3), [2.4](#s-2-4), [2.5](#s-2-5), [4.2](#s-4-2), [7.3](#s-7-3), [7.5](#s-7-5), [7.10](#s-7-10), [11.1](#s-11-1), [13.3](#s-13-3), [13.4](#s-13-4), [15.7](#s-15-7), [A.2](#s-a-2)
+- `dropped` counter — [15.3](#s-15-3), [15.9](#s-15-9)
 
 **E**
 
@@ -2034,18 +2089,18 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 **K**
 
-- kernel process (PID 1) — [3.2](#s-3-2), [4.2](#s-4-2), [15.1](#s-15-1)
+- kernel process (PID 1) — [3.2](#s-3-2), [4.2](#s-4-2), [15.1](#s-15-1), [15.7](#s-15-7)
 - `kfree()` — [7.5](#s-7-5), [7.8](#s-7-8), [8.9](#s-8-9), [14.1](#s-14-1), [14.2](#s-14-2), [16.2](#s-16-2), [A.3](#s-a-3)
 - `kill`, `killproc` — [4.2](#s-4-2), [4.3](#s-4-3), [4.5](#s-4-5), [4.6](#s-4-6), [4.7](#s-4-7), [5.7](#s-5-7), [7.9](#s-7-9), [8.5](#s-8-5), [8.12](#s-8-12), [9.4](#s-9-4), [10.5](#s-10-5), [13.3](#s-13-3), [16.2](#s-16-2)
 - `kmalloc()` — [P.4](#s-p-4), [3.2](#s-3-2), [7.3](#s-7-3), [7.5](#s-7-5), [7.8](#s-7-8), [8.9](#s-8-9), [14.1](#s-14-1), [14.5](#s-14-5), [A.3](#s-a-3)
-- `kmutex_t`, `kmutex_lock()` — [8.5](#s-8-5), [8.12](#s-8-12), [8.13](#s-8-13), [8.14](#s-8-14), [10.4](#s-10-4), [12.6](#s-12-6), [15.4](#s-15-4), [16.2](#s-16-2), [A.3](#s-a-3)
+- `kmutex_t`, `kmutex_lock()` — [8.5](#s-8-5), [8.12](#s-8-12), [8.13](#s-8-13), [8.14](#s-8-14), [10.4](#s-10-4), [12.6](#s-12-6), [15.4](#s-15-4), [16.2](#s-16-2)
 
 **L**
 
 - lock order — [8.9](#s-8-9), [8.12](#s-8-12), [15.4](#s-15-4)
 - lockout victim — [3.2](#s-3-2), [3.5](#s-3-5), [12.5](#s-12-5)
 - lost wake-up — [8.5](#s-8-5), [15.4](#s-15-4)
-- lwIP — [15.1](#s-15-1)
+- lwIP — [15.1](#s-15-1), [15.6](#s-15-6), [15.7](#s-15-7)
 
 **M**
 
@@ -2065,7 +2120,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - PCB (process control block) — [4.2](#s-4-2), [6.1](#s-6-1), [7.3](#s-7-3), [7.7](#s-7-7), [8.4](#s-8-4), [14.2](#s-14-2)
 - PendSV — [5.5](#s-5-5), [5.7](#s-5-7), [6.1](#s-6-1), [8.2](#s-8-2), [A.3](#s-a-3)
 - `pi` app — [1.6](#s-1-6), [2.5](#s-2-5), [5.7](#s-5-7), [5.8](#s-5-8), [6.3](#s-6-3), [6.5](#s-6-5)
-- Pico SDK — [1.2](#s-1-2), [2.4](#s-2-4), [7.3](#s-7-3), [8.11](#s-8-11), [10.4](#s-10-4), [14.1](#s-14-1)
+- Pico SDK — [1.2](#s-1-2), [2.4](#s-2-4), [7.3](#s-7-3), [8.11](#s-8-11), [10.4](#s-10-4), [14.1](#s-14-1), [15.7](#s-15-7)
 - picoOS API — [10.4](#s-10-4), [14.1](#s-14-1), [14.7](#s-14-7), [A.3](#s-a-3)
 - PID ranges — [4.2](#s-4-2), [13.4](#s-13-4)
 - power loss — [12.7](#s-12-7), [12.9](#s-12-9)
@@ -2092,12 +2147,12 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 **S**
 
 - `scanbuf.c` — [15.3](#s-15-3)
-- scantest — [2.5](#s-2-5), [15.5](#s-15-5), [15.6](#s-15-6)
+- scantest — [2.5](#s-2-5), [15.5](#s-15-5), [15.8](#s-15-8)
 - `sched_lock` — [6.4](#s-6-4), [8.4](#s-8-4), [8.9](#s-8-9), [8.12](#s-8-12)
 - `sched_next_thread()` — [5.3](#s-5-3), [5.5](#s-5-5), [6.1](#s-6-1), [8.12](#s-8-12), [A.3](#s-a-3)
 - `sched_start()` — [3](#ch-3), [3.2](#s-3-2), [3.4](#s-3-4)
 - `sched_yield()` — [5.5](#s-5-5), [8.5](#s-8-5)
-- semaphore — [4.5](#s-4-5), [5.7](#s-5-7), [8.5](#s-8-5), [8.6](#s-8-6), [8.7](#s-8-7), [8.14](#s-8-14), [9.2](#s-9-2), [9.5](#s-9-5)
+- semaphore — [4.5](#s-4-5), [5.7](#s-5-7), [8.5](#s-8-5), [8.6](#s-8-6), [8.7](#s-8-7), [8.9](#s-8-9), [8.14](#s-8-14), [9.2](#s-9-2), [9.5](#s-9-5)
 - shell — [13](#ch-13), [13.1](#s-13-1), [13.2](#s-13-2), [13.3](#s-13-3), [13.4](#s-13-4)
 - `shell_print()` — [2.4](#s-2-4), [8.11](#s-8-11), [14.1](#s-14-1), [14.2](#s-14-2)
 - `shell_register_cmd()` — [13.2](#s-13-2)
@@ -2112,6 +2167,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - stack overflow — [4.4](#s-4-4), [7.4](#s-7-4), [14.5](#s-14-5)
 - `stacks` command — [4.4](#s-4-4), [13.3](#s-13-3), [14.3](#s-14-3)
 - starvation — [5.3](#s-5-3), [8.11](#s-8-11), [13.1](#s-13-1), [14.1](#s-14-1)
+- stdio driver — [15.7](#s-15-7)
 - superblock — [12.2](#s-12-2), [12.3](#s-12-3), [12.4](#s-12-4), [12.7](#s-12-7), [12.9](#s-12-9), [16.2](#s-16-2)
 - `svc` instruction — [10.1](#s-10-1), [10.3](#s-10-3), [10.6](#s-10-6), [16.2](#s-16-2)
 - `syscall_dispatch()` — [10](#ch-10), [10.2](#s-10-2), [10.3](#s-10-3)
@@ -2122,14 +2178,14 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 **T**
 
 - TCB (thread control block) — [4.1](#s-4-1), [4.3](#s-4-3), [5.5](#s-5-5), [8.5](#s-8-5)
-- tests, host-native — [7.9](#s-7-9), [12.6](#s-12-6), [12.8](#s-12-8), [16.1](#s-16-1)
+- tests, host-native — [7.9](#s-7-9), [12.6](#s-12-6), [12.8](#s-12-8), [15.6](#s-15-6), [16.1](#s-16-1)
 - thread — [2.6](#s-2-6), [3.3](#s-3-3), [4](#ch-4), [4.1](#s-4-1)
 - thread states — [4.5](#s-4-5), [5.3](#s-5-3)
 - `threads` command — [1.6](#s-1-6), [2.7](#s-2-7), [4.4](#s-4-4), [4.6](#s-4-6), [5.8](#s-5-8), [6.5](#s-6-5), [7.10](#s-7-10), [8.5](#s-8-5), [13.3](#s-13-3)
 - time slice — [5](#ch-5), [5.1](#s-5-1), [5.3](#s-5-3), [5.6](#s-5-6), [5.8](#s-5-8), [6.1](#s-6-1), [6.4](#s-6-4), [8.4](#s-8-4), [A.2](#s-a-2)
 - torn read — [15.2](#s-15-2)
 - `trace` command — [5.7](#s-5-7), [5.8](#s-5-8), [5.9](#s-5-9), [13.3](#s-13-3)
-- triple buffer — [15](#ch-15), [15.3](#s-15-3), [15.7](#s-15-7)
+- triple buffer — [15](#ch-15), [15.3](#s-15-3), [15.9](#s-15-9)
 - `tud_task()` — [5.4](#s-5-4)
 
 **U**
@@ -2146,7 +2202,8 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 - wear levelling — [12.1](#s-12-1), [12.7](#s-12-7)
 - WiFi — [6.2](#s-6-2), [15](#ch-15), [15.1](#s-15-1), [15.2](#s-15-2), [15.3](#s-15-3), [15.4](#s-15-4)
-- `wifi-poll` thread — [3.5](#s-3-5), [4.2](#s-4-2), [5.2](#s-5-2), [15.1](#s-15-1), [15.3](#s-15-3)
+- WiFi console — [15.7](#s-15-7), [15.9](#s-15-9), [A.3](#s-a-3)
+- `wifi-poll` thread — [3.5](#s-3-5), [4.2](#s-4-2), [5.2](#s-5-2), [15.1](#s-15-1), [15.3](#s-15-3), [15.6](#s-15-6)
 - `wifi_scan_wait()` — [15.4](#s-15-4)
 
 **Z**

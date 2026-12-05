@@ -1,5 +1,7 @@
 # Investigation Notes: picoOS Codebase Inspection
 
+> **Historical — not maintained.** Planning notes from the v0.3.x era, kept for the record. Many facts here are out of date (file names, limits, APIs, and `docs/expandfilesystem.md`, which no longer exists). The book, `learning-operating-systems-with-picoos.md`, and the other files in `docs/` are current.
+
 These notes record what was found during a systematic inspection of the picoOS repository. Every technical claim here traces to an actual file and line number. Uncertain interpretations are labeled as inferences.
 
 > **Update — v0.3.4 (2026-10-02).** The code has moved on since this inspection, so **line numbers below are approximate**.  Facts that changed:

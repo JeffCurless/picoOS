@@ -14,7 +14,7 @@ cd ~/pico-sdk
 git submodule update --init --recursive
 ```
 
-Export the path so CMake can find it. Add this line to `~/.bashrc`:
+Export the path so CMake can find it. Add this line to `~/.bash_profile` (environment variables belong in the login file, which every program you start inherits):
 
 ```bash
 export PICO_SDK_PATH="$HOME/pico-sdk"
@@ -23,7 +23,7 @@ export PICO_SDK_PATH="$HOME/pico-sdk"
 Reload your shell:
 
 ```bash
-source ~/.bashrc
+source ~/.bash_profile
 ```
 
 ---
@@ -76,7 +76,8 @@ sudo udevadm trigger
 ## 4. Clone the repository
 
 ```bash
-cd workspace
+mkdir -p ~/workspace
+cd ~/workspace
 git clone https://github.com/JeffCurless/picoOS.git
 cd picoOS
 ```
@@ -96,14 +97,14 @@ board; the default is `pico`.  Don't use `build` as the directory name — it is
 build script:
 
 ```bash
-cmake -B build_pico -DPICO_SDK_PATH="$HOME/pico-sdk"
-make -j$(nproc) -C build_pico
+cmake -B builds/pico -DPICO_SDK_PATH="$HOME/pico-sdk"
+make -j$(nproc) -C builds/pico
 ```
 
 CMake automatically reads `pico_sdk_import.cmake` at the project root, locates the ARM cross-compiler via `arm-none-eabi-gcc` in `PATH`, and sets `CMAKE_SYSTEM_PROCESSOR=arm` — no extra toolchain flags needed.
 
-A successful build produces these files in `build_pico/src/`, named after the board,
-display variant, and version (e.g. `picoos_D-v0.3.9.*` for a pico + Display Pack build):
+A successful build produces these files in `builds/pico/src/`, named after the board,
+display variant, and version (e.g. `picoos_D-v0.7.4.*` for a pico + Display Pack build):
 
 | File | Purpose |
 |---|---|
@@ -119,15 +120,15 @@ display variant, and version (e.g. `picoos_D-v0.3.9.*` for a pico + Display Pack
 After editing source files, just run:
 
 ```bash
-make -j$(nproc) -C build_pico
+make -j$(nproc) -C builds/pico
 ```
 
 ### Clean rebuild
 
 ```bash
-rm -rf build_pico      # never "rm -rf build" — that is the build script
-cmake -B build_pico -DPICO_SDK_PATH="$HOME/pico-sdk"
-make -j$(nproc) -C build_pico
+rm -rf builds/pico      # never "rm -rf build" — that is the build script
+cmake -B builds/pico -DPICO_SDK_PATH="$HOME/pico-sdk"
+make -j$(nproc) -C builds/pico
 ```
 
 ---
@@ -148,7 +149,7 @@ make -j$(nproc) -C build_pico
 3. Copy the UF2:
 
    ```bash
-   cp build_pico/src/picoos_D-v0.3.9.uf2 /run/media/$USER/RPI-RP2/
+   cp builds/pico/src/picoos_D-v0.7.4.uf2 /run/media/$USER/RPI-RP2/
    sync
    ```
 
@@ -159,7 +160,7 @@ make -j$(nproc) -C build_pico
 With the Pico in BOOTSEL mode:
 
 ```bash
-picotool load build_pico/src/picoos_D-v0.3.9.uf2 --force
+picotool load builds/pico/src/picoos_D-v0.7.4.uf2 --force
 picotool reboot
 ```
 
@@ -203,8 +204,8 @@ python3 tools/console.py --log session.log      # save output to a file
 After a successful build, symlink the CMake compile database so clangd can resolve all Pico SDK headers in your editor:
 
 ```bash
-cmake -B build_pico -DPICO_SDK_PATH="$HOME/pico-sdk" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-ln -sf build_pico/compile_commands.json compile_commands.json
+cmake -B builds/pico -DPICO_SDK_PATH="$HOME/pico-sdk" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+ln -sf builds/pico/compile_commands.json compile_commands.json
 ```
 
 ---

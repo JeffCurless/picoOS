@@ -8,7 +8,7 @@
 | `build_pdf.py` | Typesets the book as a print-ready PDF with LaTeX (contents and index with page numbers) |
 | `learning-operating-systems-with-picoos.pdf` | The typeset book, US Letter (`-6x9.pdf` is the 6 × 9 in paperback size) |
 | `latex/` | Intermediate LaTeX files from `build_pdf.py`; ignored by git and safe to delete |
-| `book-outline.md`, `investigation-notes.md` | Earlier planning notes; not part of the book |
+| `book-outline.md`, `investigation-notes.md` | Earlier planning notes (v0.3.x); not part of the book and not kept up to date |
 
 This Markdown file is the only copy of the book: edit it here, then regenerate the contents, index and PDFs as below. (An earlier online edition was retired in 0.5.2.)
 

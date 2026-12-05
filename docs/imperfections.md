@@ -1,6 +1,6 @@
 # picoOS Intentional Imperfections
 
-This document catalogs every known deliberate limitation in picoOS v1. Each
+This document catalogs every known deliberate limitation in picoOS (as of v0.7.4). Each
 entry notes where the imperfect code lives, what a real OS would do instead,
 the SRAM impact of fixing it, and a rough difficulty rating.
 
@@ -30,8 +30,8 @@ optimizing for readability over production readiness.
 priority queues, which is O(priorities × queue depth) but degrades to O(n) at
 a single priority level.
 
-**File:line**: `src/kernel/sched.c:441` (sleep scan in `isr_systick`),
-`src/kernel/sched.c:311` (`sched_next_thread`)
+**File:line**: `src/kernel/sched.c:684` (sleep scan in `isr_systick`),
+`src/kernel/sched.c:516` (`sched_next_thread`)
 
 **Better implementation**: Maintain a sorted sleep queue (min-heap or sorted
 list keyed on `wake_time_us`). Wake only threads at the head whose deadline has
@@ -73,7 +73,7 @@ on RP2040 and 127 on RP2350 — at these sizes the scan is still fast in
 practice, but the linear pattern does not scale and illustrates a common
 beginner mistake.
 
-**File:line**: `src/kernel/fs.c:194` (`find_file`)
+**File:line**: `src/kernel/fs.c:277` (`find_file`)
 
 **Better implementation**: A small open-addressing hash table (64 buckets,
 FNV-1a hash) reduces average lookup to O(1). Alternatively a sorted directory
@@ -110,7 +110,7 @@ global `fs_buffer[FS_BLOCK_SIZE]` (4 KB) accumulates write data, and
 `scratch_owner` records which file currently holds it. A second `fs_open()`
 for write fails (returns -1) until the first writer closes.
 
-**File:line**: `src/kernel/fs.c:88–98` (buffer), `src/kernel/fs.c:346–353`
+**File:line**: `src/kernel/fs.c:129–131` (buffer), `src/kernel/fs.c:500`
 (the check in `fs_open`)
 
 **Better implementation**: Allocate a write buffer per open file descriptor
@@ -133,7 +133,7 @@ instruction and no MPU configuration: the `sys_*` wrappers call
 corrupt kernel memory by passing a bad pointer to `read`, `write`, or
 `mq_send`.
 
-**File:line**: `src/kernel/syscall.c:34` (`syscall_dispatch`)
+**File:line**: `src/kernel/syscall.c:35` (`syscall_dispatch`)
 
 **Better implementation**: Configure MPU regions for each process (read-only
 flash, read-write stack+heap, no-access kernel). Validate pointer arguments in
@@ -184,10 +184,10 @@ table, a lock and a bug.
 (`flash_read`, `flash_write`, `gpio_read`, `gpio_write`) are stubs that return
 -1. TODO comments mark them as Phase 5 work. Opening `/dev/flash` or
 `/dev/gpio` via VFS and calling `read`/`write` does nothing useful; only the
-ioctls work (flash UID/geometry, GPIO direction/value).
+ioctls work (flash UID, GPIO direction/value).
 
-**File:line**: `src/kernel/dev.c:175–192` (flash stubs),
-`src/kernel/dev.c:237–252` (GPIO stubs)
+**File:line**: `src/kernel/dev.c:247–268` (flash stubs),
+`src/kernel/dev.c:309–327` (GPIO stubs)
 
 **Better implementation**:
 - **Flash**: sector-aligned buffered read (XIP cache flush + memcpy from flash
@@ -341,7 +341,7 @@ called *barging*. Nor does the holder of a mutex inherit the priority of a more
 important thread that waits for it, so threads of medium priority can hold both
 up (priority inversion).
 
-**File:line**: `src/kernel/sync.c` (`kmutex_lock`, `ksemaphore_wait`)
+**File:line**: `src/kernel/sync.c` (`mutex_lock_at`, `semaphore_wait_at`: the wait loops behind `kmutex_lock` and `ksemaphore_wait`)
 
 **Better implementation**:
 - Hand over: `kmutex_unlock()` makes the first waiter the owner before it wakes
@@ -363,7 +363,7 @@ for the owner to release it, and the owner is waiting. The thread cannot even be
 killed, because a kill waits until it releases its mutexes. A `PICOOS_LOCK_DEBUG`
 build reports it after 5 s.
 
-**File:line**: `src/kernel/sync.c` (`kmutex_lock`)
+**File:line**: `src/kernel/sync.c` (`mutex_lock_at`, the loop behind `kmutex_lock`)
 
 **Better implementation**: Compare `owner_tid` with the caller. Then either stop
 with a message (`panic_halt()`), as it can only be a bug, or allow it: count the
@@ -381,7 +381,7 @@ locks in `count`, and release at the last unlock (a recursive mutex).
 they hold the queue's lock, with interrupts off. Nothing else runs on that core
 meanwhile, so every interrupt is a little late.
 
-**File:line**: `src/kernel/sync.c` (`mqueue_send`, `mqueue_recv`)
+**File:line**: `src/kernel/sync.c` (`mq_put_locked`, `mq_get_locked`, used by `mqueue_send`, `mqueue_recv` and the `try_` variants)
 
 **Better implementation**: Under the lock only reserve a slot, copy without the
 lock, then mark the slot as filled. Queues of pointers avoid the copy, but then
@@ -397,8 +397,8 @@ sender and receiver must agree who frees the memory.
 
 None of the fixes above saves SRAM. Thread stacks are already `kmalloc`'d from
 the kernel heap at creation and `kfree`'d on exit, so an unused TCB slot costs
-only its TCB (96 bytes), and a PCB 168 bytes: with 32 threads and
-16 processes the pools together are about 6 KB.
+only its TCB (88 bytes), and a PCB 168 bytes: with 32 threads and
+16 processes the pools together are about 5.5 KB.
 
 The large, adjustable items are:
 
@@ -409,4 +409,4 @@ The large, adjustable items are:
 | FS write buffer + superblock mirror | ~6 KB (RP2040) / ~8 KB (RP2350) | Fixed by `FS_BLOCK_SIZE` and `FS_MAX_FILES` |
 
 Run `python3 tools/mem_report.py <map>` on a build's `.elf.map` for the current
-numbers; a pico + Display Pack build at v0.7.2 has about 97 KB free.
+numbers; a pico + Display Pack build at v0.7.4 has about 97 KB free.

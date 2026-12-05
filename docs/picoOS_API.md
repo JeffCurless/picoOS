@@ -1652,7 +1652,7 @@ Choose it with `task_create_thread_on()`, or set your own with
 
 | Constant | Value | Meaning |
 |----------|-------|---------|
-| `MAX_THREADS` | 32 | Maximum live threads (3 used at boot: idle, idle1, shell → **29 free**; 4 on WiFi builds). CMake `PICOOS_MAX_THREADS` |
+| `MAX_THREADS` | 32 | Maximum live threads (3 used at boot: idle, idle1, shell → **29 free**; 4 on WiFi builds). The kernel may add `btn-mon` (display builds with button bindings) and `netcon` (from the first `wifi ap`). CMake `PICOOS_MAX_THREADS` |
 | `MAX_PROCESSES` | 16 | Maximum processes (kernel and shell use 2). CMake `PICOOS_MAX_PROCESSES` |
 | `MQ_MAX_MSG` | 16 | Messages per queue |
 | `MQ_MSG_SIZE` | 64 | Max bytes per message |
