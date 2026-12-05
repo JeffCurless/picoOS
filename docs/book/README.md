@@ -6,9 +6,8 @@
 | `thread-states.svg` | Thread-state diagram used in section 4.5 |
 | `build_toc_index.py` | Numbers the sections and rebuilds the contents and index |
 | `build_pdf.py` | Typesets the book as a print-ready PDF with LaTeX (contents and index with page numbers) |
-| `learning-operating-systems-with-picoos.pdf` | The typeset book, US Letter (`-6x9.pdf` is the 6 × 9 in paperback size) |
+| `learning-operating-systems-with-picoos.pdf` | The typeset book, US Letter (`-6x9.pdf` is the 6 × 9 in paperback size; `-6x9-letter.pdf` is the same pages on Letter paper with crop and bleed marks) |
 | `latex/` | Intermediate LaTeX files from `build_pdf.py`; ignored by git and safe to delete |
-| `book-outline.md`, `investigation-notes.md` | Earlier planning notes (v0.3.x); not part of the book and not kept up to date |
 
 This Markdown file is the only copy of the book: edit it here, then regenerate the contents, index and PDFs as below. (An earlier online edition was retired in 0.5.2.)
 
@@ -63,6 +62,7 @@ From the repository root:
 python3 docs/book/build_toc_index.py          # 1. after editing: refresh numbering and Markdown index
 python3 docs/book/build_pdf.py                # 2. US Letter -> docs/book/learning-operating-systems-with-picoos.pdf
 python3 docs/book/build_pdf.py --paper 6x9    #    6 x 9 in trade paperback -> ...-6x9.pdf
+python3 docs/book/build_pdf.py --paper 6x9-letter  # the 6 x 9 pages on US Letter, with crop and bleed marks -> ...-6x9-letter.pdf
 python3 docs/book/build_pdf.py --tex-only     #    write latex/*.tex only, without compiling
 ```
 
@@ -74,6 +74,7 @@ The script builds the PDF from the text, so always run `build_toc_index.py` firs
 
 - **Print double-sided.** The layout is two-sided: inside and outside margins alternate and chapters open on right-hand pages, with blank left pages where needed. In the print dialog choose *two-sided, flip on long edge* and *actual size* (100%), not *fit to page*. Fitting to the page would shift the binding margin.
 - **Pick the paper size before building.** Use `letter` for a print shop or office printer and `6x9` for a print-on-demand paperback. Most such services accept a 6 × 9 in PDF directly.
+- **Printing 6 × 9 yourself.** `6x9-letter` puts each 6 × 9 page in the middle of a Letter sheet and adds marks at the four corners, outside the page. The inner pair of lines are the **crop marks**: they lie on the edges of the 6 × 9 page, where the paper is cut. The outer pair are the **bleed marks**, 1/8 in further out: anything meant to run off the edge of the page must reach them. (Nothing in this book does, so the bleed area stays white.) The PDF also records the `TrimBox` and `BleedBox`, which print-shop software reads. Print it at *actual size*, never *fit to page*, or the marks no longer measure 6 × 9 in. For double-sided printing the page sits centred on the sheet, so the front and back line up; the binding margin is part of the 6 × 9 page, as in the `6x9` build.
 - **Page count.** Some binders want a multiple of 4 pages; check the count printed by the build (or `pdfinfo <file>.pdf`) and ask the printer whether they pad it.
 - **Links.** Links in the PDF are clickable but not coloured, so the printed page shows plain text.
 - **Spiral or comb binding** works with the default margins. For perfect (glued) binding of a thick copy, widen `inner=` in `PAPERS` at the top of `build_pdf.py`.

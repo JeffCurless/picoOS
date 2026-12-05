@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Typeset the picoOS book as a print-ready PDF with LaTeX.
 
-Usage:  python3 docs/book/build_pdf.py [--paper letter|6x9] [--tex-only]
+Usage:  python3 docs/book/build_pdf.py [--paper letter|6x9|6x9-letter] [--tex-only]
 
 Reads learning-operating-systems-with-picoos.md, converts it to LaTeX, and
 compiles it with LuaLaTeX and makeindex. The PDF has a title page, a table
@@ -37,12 +37,43 @@ OUT_DIR = HERE / "latex"
 STEM = "learning-operating-systems-with-picoos"
 
 # Page geometry per paper size. inner > outer leaves room for the binding.
+GEOMETRY_6X9 = ("paperwidth=6in, paperheight=9in, inner=0.8in, outer=0.55in, "
+                "top=0.75in, bottom=0.8in")
 PAPERS = {
     "letter": "letterpaper, inner=1.1in, outer=0.85in, top=1in, bottom=1in",
-    "6x9": "paperwidth=6in, paperheight=9in, inner=0.8in, outer=0.55in, "
-           "top=0.75in, bottom=0.8in",
+    "6x9": GEOMETRY_6X9,
+    "6x9-letter": GEOMETRY_6X9,
 }
-BASE_FONT = {"letter": "11pt", "6x9": "10pt"}
+BASE_FONT = {"letter": "11pt", "6x9": "10pt", "6x9-letter": "10pt"}
+
+# 6x9-letter: the same 6 x 9 in pages, centred on US Letter, with marks at
+# each corner for cutting them out.  Units are bp (1/72 in).  The 6 x 9 page
+# sits 90 bp from the left and right edges and 72 bp from the top and bottom.
+#   crop marks   on the lines of the trim edge (the 6 x 9 page)
+#   bleed marks  on the lines of the bleed edge, 1/8 in (9 bp) outside it
+# Both start 18 bp out from the trim corner, outside the bleed, and are 36 bp
+# long, so they never print on the page itself.  The PDF also records
+# TrimBox and BleedBox, which print-shop software reads.
+MARKS = {"6x9-letter": r"""
+\usepackage[letter, center, luatex]{crop}
+\makeatletter
+\newcommand*\picoosmark[2]{% #1, #2 = +1 or -1: direction of x and y away from the page
+  \begin{picture}(0,0)\unitlength1bp
+    \linethickness{0.25bp}%
+    \put(\numexpr18*#1\relax,0){\line(#1,0){36}}%           crop, horizontal
+    \put(0,\numexpr18*#2\relax){\line(0,#2){36}}%           crop, vertical
+    \put(\numexpr18*#1\relax,\numexpr9*#2\relax){\line(#1,0){36}}% bleed, horizontal
+    \put(\numexpr9*#1\relax,\numexpr18*#2\relax){\line(0,#2){36}}% bleed, vertical
+  \end{picture}}
+\newcommand*\picoosUL{\picoosmark{-1}{1}}
+\newcommand*\picoosUR{\picoosmark{1}{1}}
+\newcommand*\picoosLL{\picoosmark{-1}{-1}}
+\newcommand*\picoosLR{\picoosmark{1}{-1}}
+\cropdef[\relax]\picoosUL\picoosUR\picoosLL\picoosLR{picoos}
+\makeatother
+\crop[picoos]
+\pdfvariable pageattr{/TrimBox [90 72 522 720] /BleedBox [81 63 531 729]}
+"""}
 
 # Section id -> {line number, or START for the section's start: index labels}
 IndexPlan = Dict[str, Dict[int, List[str]]]
@@ -362,6 +393,7 @@ def render_body(lines: list[str], marks_for: Marks) -> list[str]:
 
 PREAMBLE = r"""\documentclass[%(fontsize)s, twoside, openright]{book}
 \usepackage[%(geometry)s]{geometry}
+%(marks)s
 \usepackage{fontspec}
 \setmainfont{TeX Gyre Pagella}
 \setsansfont{TeX Gyre Heros}
@@ -524,6 +556,7 @@ def main() -> None:
     md = toc.strip_generated(toc.BOOK.read_text(encoding="utf-8"))
     title, author, body = convert(md)
     pre = PREAMBLE % {"fontsize": BASE_FONT[args.paper], "geometry": PAPERS[args.paper],
+                      "marks": MARKS.get(args.paper, ""),
                       "title": tex_escape(title), "author": tex_escape(author)}
 
     OUT_DIR.mkdir(exist_ok=True)
