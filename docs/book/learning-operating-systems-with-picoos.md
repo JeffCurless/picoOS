@@ -128,7 +128,8 @@ Jeff Curless · November 2026
     - [14.3 Step 2: register it](#s-14-3)
     - [14.4 Step 3: build and run](#s-14-4)
     - [14.5 Common mistakes](#s-14-5)
-    - [14.6 Think about it](#s-14-6)
+    - [14.6 When the system stops](#s-14-6)
+    - [14.7 Think about it](#s-14-7)
 - [Chapter 15 — Radios: WiFi, Bluetooth and the Triple Buffer](#ch-15)
     - [15.1 Who runs the radio code](#s-15-1)
     - [15.2 The shared-buffer trap](#s-15-2)
@@ -607,7 +608,7 @@ A thread's stack is fixed when it is created:
 | `DEFAULT_STACK_SIZE` | 2 KB | the shell and apps |
 | `DEEP_STACK_SIZE` | 3 KB | threads with deep call chains |
 
-The stack cannot grow. If a thread uses more than its share, it silently writes over whatever sits below it in memory — usually another thread's stack or a heap block. To catch this, picoOS writes the value `0xDEADBEEF` (the **canary**) at the lowest word of every stack. On every context switch the scheduler checks it. If it has changed, the thread overflowed, and picoOS prints `!!! STACK OVERFLOW !!!` with the thread's name and halts.
+The stack cannot grow. If a thread uses more than its share, it silently writes over whatever sits below it in memory — usually another thread's stack or a heap block. To catch this, picoOS writes the value `0xDEADBEEF` (the **canary**) at the lowest word of every stack. On every context switch the scheduler checks it. If it has changed, the thread overflowed, and picoOS prints `!!! STACK OVERFLOW !!!` with the thread's name and halts (section 14.6 tells how to read such a message).
 
 The name comes from coal miners, who carried a canary underground: if the bird stopped singing, the air was bad. The check is cheap but late — it only notices damage after it has happened, and only if the overflow happened to change that exact word.
 
@@ -1093,11 +1094,13 @@ void kmutex_lock(kmutex_t *m) {
 }
 ```
 
-Three details are worth slowing down for.
+Some details are worth slowing down for.
 
 **Join the line before letting go.** The thread puts itself on the waiter list and marks itself BLOCKED *while still holding the spinlock*. If it released the spinlock first, the owner could unlock in that gap, find no waiters, and the thread would then sleep forever. That bug is called a **lost wake-up**, and it is the most common mistake in hand-made locks.
 
 **A wake-up is a hint, not a gift.** `kmutex_unlock()` frees the mutex and wakes the first waiter. But by the time the waiter runs, a third thread may have taken the mutex. So the waiter loops back and checks again. Almost every OS works this way.
+
+**Only the owner can unlock.** `kmutex_unlock()` compares `owner_tid` with the caller, and returns `false` without changing anything if they differ. This is what makes a mutex different from a semaphore with a count of 1, which anyone may signal. Until version 0.7.1 the check was missing, and a thread with a misplaced unlock could let two others into the same critical section.
 
 **The waiter list has its own link.** Waiters are chained through the TCB's `wait_next` field, not `next`. It looks as if they could share: a BLOCKED thread is in no ready queue, so `next` should be free. Earlier versions of picoOS did share the field, and joined the waiter list *before* calling `sched_block()`, while the thread was still in its ready queue. `waiter_enqueue()` set `next = NULL` on a thread that still had other threads queued behind it. That cut the ready queue in two. `sched_block()` then unlinked the thread, and everything after it at the same priority was lost: still READY, on no queue, never scheduled again. Nothing crashed and nothing was printed. A display thread just stopped updating, and `threads` showed it READY with its CPU time frozen. The fix cost 4 bytes per TCB. (Today `block_current()` calls `sched_block()` first, so sharing would happen to work; the separate link means it no longer depends on that order.) The lesson: a field is free only if *every* path agrees it is free, at every moment.
 
@@ -1706,6 +1709,7 @@ run: started 'ticker' as PID 100 TID 4
 
 | Symptom | Likely cause |
 | --- | --- |
+| `!!! CPU FAULT !!!` | a bad pointer: `NULL`, freed memory, or past the end of an array; see section 14.6 |
 | `!!! STACK OVERFLOW !!!` | a large local array or deep recursion; use `static` or `kmalloc()` |
 | Shell stops responding | your threads never sleep, run at priority 0 or 1 (more urgent than the shell), and keep both cores busy |
 | build stops: `no previous prototype for 'ticker'` | `ticker.c` does not include `ticker.h`; every warning is an error |
@@ -1715,7 +1719,27 @@ run: started 'ticker' as PID 100 TID 4
 | Hang forever on a queue | the other side never started, or re-initialised the queue (Chapter 9) |
 
 <a id="s-14-6"></a>
-### 14.6 Think about it
+### 14.6 When the system stops
+
+Some errors cannot be repaired. If a thread reads from an address where nothing is, the CPU raises a **fault**: it jumps to a handler instead of going on. picoOS has no memory protection between processes, so after a bad pointer nobody knows what else is damaged. It stops both cores and tells you why. This is called a **panic**, and the message comes again every 3 seconds until you reset the board:
+
+```
+!!! CPU FAULT !!!
+  Core   : 1, in a thread
+  Thread : TID 8 "ticker"  PID 100
+  Reason : access to an address where nothing is
+  PC     : 0x100045A6   called from (LR): 0x10000F07
+  …
+To find the line: arm-none-eabi-addr2line -fe <file>.elf 0x100045A6
+System halted. Reboot required.
+```
+
+`PC` is the program counter: the address of the instruction that failed. The command in the last line but one turns it into a function name and a line number, if you give it the `.elf` file of the same build. If the PC itself makes no sense, the program jumped to garbage, perhaps through a function pointer that was never set. Then look up `LR`, which often says where the jump came from. The RP2040's simple CPU does not record a reason, so there you get only the place.
+
+Printing this message is harder than it looks. `printf()` takes locks, and their owner may be a thread that will never run again. So `panic_halt()` in `kernel/panic.c` stops the other core first, and then runs the USB code by hand, without those locks. If a thread was printing when the system stopped, it may have left the USB code's own data half changed. Then the panic restarts USB from the beginning, and you see the port drop and come back.
+
+<a id="s-14-7"></a>
+### 14.7 Think about it
 
 1. Both threads simply return when done. Which one frees the process, and when? Look at `task_exit()` and `task_free_thread()`.
 2. Why is it safe for the worker to use `q` before `ticker()` calls `mqueue_recv()`, but not before `mqueue_init()`?
@@ -1953,7 +1977,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - copy-on-write — [12.7](#s-12-7), [16.2](#s-16-2)
 - Cortex-M0+ — [1.1](#s-1-1), [1.5](#s-1-5), [5.5](#s-5-5), [8.3](#s-8-3)
 - Cortex-M33 — [1.1](#s-1-1), [5.5](#s-5-5), [8.3](#s-8-3)
-- critical section — [8.1](#s-8-1), [8.2](#s-8-2), [8.4](#s-8-4), [8.9](#s-8-9)
+- critical section — [8.1](#s-8-1), [8.2](#s-8-2), [8.4](#s-8-4), [8.5](#s-8-5), [8.9](#s-8-9)
 - cross-compiler — [1.2](#s-1-2)
 - `current_tcb[]`, `CURRENT_TCB` — [3.4](#s-3-4), [5.5](#s-5-5), [6.1](#s-6-1), [8.5](#s-8-5), [9.2](#s-9-2)
 - CYW43 radio — [2.5](#s-2-5), [15](#ch-15)
@@ -2029,18 +2053,19 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - memory management unit (MMU) — [2.3](#s-2-3)
 - memory map — [7.1](#s-7-1)
 - memory protection unit (MPU) — [2.3](#s-2-3), [16.2](#s-16-2)
-- message queue (`mqueue_t`) — [P.2](#s-p-2), [8.5](#s-8-5), [9.1](#s-9-1), [9.2](#s-9-2), [9.3](#s-9-3), [10.3](#s-10-3), [10.4](#s-10-4), [14.2](#s-14-2), [14.6](#s-14-6)
+- message queue (`mqueue_t`) — [P.2](#s-p-2), [8.5](#s-8-5), [9.1](#s-9-1), [9.2](#s-9-2), [9.3](#s-9-3), [10.3](#s-10-3), [10.4](#s-10-4), [14.2](#s-14-2), [14.7](#s-14-7)
 - multicore lockout — [3.2](#s-3-2), [3.5](#s-3-5), [12.5](#s-12-5)
 - mutex — [8.5](#s-8-5), [8.8](#s-8-8), [8.11](#s-8-11), [8.12](#s-8-12), [11.3](#s-11-3), [12.6](#s-12-6), [15.4](#s-15-4)
 - mutual exclusion — [8.1](#s-8-1), [8.9](#s-8-9)
 
 **P**
 
+- panic — [14.5](#s-14-5), [14.6](#s-14-6), [16.2](#s-16-2)
 - PCB (process control block) — [4.2](#s-4-2), [6.1](#s-6-1), [7.3](#s-7-3), [7.7](#s-7-7), [8.4](#s-8-4), [14.2](#s-14-2)
 - PendSV — [5.5](#s-5-5), [5.7](#s-5-7), [6.1](#s-6-1), [8.2](#s-8-2), [A.3](#s-a-3)
 - `pi` app — [1.6](#s-1-6), [2.5](#s-2-5), [5.7](#s-5-7), [5.8](#s-5-8), [6.3](#s-6-3), [6.5](#s-6-5)
 - Pico SDK — [1.2](#s-1-2), [2.4](#s-2-4), [7.3](#s-7-3), [8.11](#s-8-11), [10.4](#s-10-4), [14.1](#s-14-1)
-- picoOS API — [10.4](#s-10-4), [14.1](#s-14-1), [14.6](#s-14-6), [A.3](#s-a-3)
+- picoOS API — [10.4](#s-10-4), [14.1](#s-14-1), [14.7](#s-14-7), [A.3](#s-a-3)
 - PID ranges — [4.2](#s-4-2), [13.4](#s-13-4)
 - power loss — [12.7](#s-12-7), [12.9](#s-12-9)
 - preemption — [5](#ch-5), [5.1](#s-5-1), [5.7](#s-5-7), [8.4](#s-8-4), [8.9](#s-8-9), [8.11](#s-8-11), [12.5](#s-12-5)

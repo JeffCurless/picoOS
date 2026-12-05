@@ -230,6 +230,7 @@ picoOS/
 │   │   ├── task.[ch]       TCB / PCB pools, thread stack initialisation
 │   │   ├── sched.[ch]      Preemptive priority round-robin scheduler
 │   │   ├── sched_asm.S     PendSV context-switch handler (M0+ and M33 asm)
+│   │   ├── panic.[ch]      CPU fault handler, panic message, panic_hook()
 │   │   ├── mem.[ch]        First-fit heap allocator (64–128 KB)
 │   │   ├── sync.[ch]       Spinlock, mutex, semaphore, event flags, mqueue
 │   │   ├── syscall.[ch]    Syscall dispatch table

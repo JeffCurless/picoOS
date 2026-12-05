@@ -460,7 +460,7 @@ When any lock wait exceeds `PICOOS_LOCK_TIMEOUT_MS`, the system prints:
 System halted. Reboot required.
 ```
 
-and pumps USB for ~500 ms before halting (so the message reaches the host terminal).
+and repeats it every 3 seconds (see "When the system stops" in `docs/picoOS_API.md`).
 
 ### How it works
 

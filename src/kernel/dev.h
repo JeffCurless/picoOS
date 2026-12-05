@@ -148,6 +148,10 @@ void      dev_close(dev_id_t id);
 bool      dev_console_lock(void);
 void      dev_console_unlock(bool locked);
 
+/* dev_console_busy — does a thread hold the console lock?  For panic_halt(): that
+ * thread may have been stopped in the middle of the USB code. */
+bool      dev_console_busy(void);
+
 /* dev_console_poll — service the USB stack (TinyUSB) from a thread, on
  * either core.  Use this, never tud_task() directly: it runs tud_task()
  * under the SDK's stdio_usb mutex, the lock the SDK's own USB IRQ and

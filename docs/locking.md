@@ -78,7 +78,7 @@ The wake path (`kmutex_unlock`, `ksemaphore_signal`, `event_flags_set`, the othe
 
 | Primitive | State under the lock | Waiter lists | Notes |
 | --- | --- | --- | --- |
-| `kmutex_t` | `owner_tid`, `count` | 1 | Non-recursive; unlock does not check the caller is the owner; no priority inheritance; a woken waiter can lose the race to a new caller |
+| `kmutex_t` | `owner_tid`, `count` | 1 | Non-recursive; only the owner can unlock (`kmutex_unlock()` returns false for others); no priority inheritance; a woken waiter can lose the race to a new caller |
 | `ksemaphore_t` | `count` | 1 | Count never goes negative here, despite the header comment saying it does |
 | `event_flags_t` | `flags` | 1; what each waiter waits for is in its TCB (`wait_mask`, `wait_for_all`) | `event_flags_set` wakes every satisfied waiter |
 | `mqueue_t` | ring of 16 × 64 B, `head`, `tail`, `count` | 2 (senders, receivers) | `memcpy` of up to 64 B runs with IRQs off; `try_` variants never block |
@@ -178,8 +178,8 @@ The most serious finding was an SMP race in the block/wake path (fixed 2026-10-0
 | 2 | ~~`event_waiter_alloc()` return value ignored; if the pool is full the waiter has mask 0 and is never woken~~ | `sync.c` | Fixed in 0.6.9 | Each waiter's mask is in its TCB; the pool is gone |
 | 3 | ~~Nesting two primitives that share a hardware lock deadlocks with IRQs off~~ | `sync.c` | Fixed in 0.6.9 | The lock is a word in RAM |
 | 4 | ~~`spinlock_init()` still panics when IDs 24–31 are gone~~ | `sync.c` | Fixed in 0.6.9 | Falls back to a shared lock |
-| 5 | `kmutex_unlock()` does not check the caller owns the mutex; a recursive lock blocks forever | `sync.c:387`, `sync.c:364` | Low (teaching point) | Compare `owner_tid` with the caller; panic or return an error |
-| 6 | `mqueue` copies up to 64 B with IRQs off and the lock held | `sync.c:740` | Low | Acceptable at 64 B; note it as a latency teaching point |
+| 5 | ~~`kmutex_unlock()` does not check the caller owns the mutex~~; a recursive lock blocks forever | `sync.c` | Fixed in 0.7.1 | It returns false for anyone else. The recursive lock is number 16 in [imperfections.md](imperfections.md) |
+| 6 | `mqueue` copies up to 64 B with IRQs off and the lock held | `sync.c` | Low | Acceptable at 64 B; number 17 in [imperfections.md](imperfections.md) |
 | 7 | ~~Stale comments: sync.h says atomicity comes from IRQ disable or LDREX; the semaphore header says count goes negative; the `spinlock_init` comment sits above `sync_init`~~ | `sync.h` | Fixed 2026-10-02 | Comments now describe the hardware-lock design |
 | 8 | ~~`spinlock_acquire()` / `spinlock_release()` (no IRQ change) have no callers~~ | `sync.c` | Fixed in 0.6.9 | Removed. They read the hardware register directly, which is wrong on RP2350, where the SDK uses locks in RAM |
 
@@ -189,4 +189,5 @@ Suggested order of work:
 - [x] Make `spinlock_init()` fall back instead of panicking (finding 4)
 - [x] A spinlock with its word inside the object, for applications: `spinlock_t` itself
 - [x] Fix the ignored `event_waiter_alloc()` result (finding 2)
+- [x] Let only the owner unlock a mutex (finding 5)
 - [x] Clean up the stale comments (finding 7)

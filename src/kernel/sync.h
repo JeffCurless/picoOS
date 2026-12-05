@@ -114,10 +114,10 @@ void kmutex_init(kmutex_t *m);
 void kmutex_lock(kmutex_t *m);
 /* Take it if it is free.  Never blocks; false = already held. */
 bool kmutex_trylock(kmutex_t *m);
-/* Release it and wake the first waiter.  Only the thread that locked it may:
- * this is not checked.  Does not return if the caller was killed while it held
+/* Release it and wake the first waiter.  Only the thread that locked it may: for
+ * any other nothing changes, and the result is false.  Does not return if the caller was killed while it held
  * the mutex and this was its last one.  Thread context only, like the rest. */
-void kmutex_unlock(kmutex_t *m);
+bool kmutex_unlock(kmutex_t *m);
 
 /* -------------------------------------------------------------------------
  * Semaphore
