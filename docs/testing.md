@@ -465,6 +465,18 @@ System halted. Reboot required.
 
 and repeats it every 3 seconds (see "When the system stops" in `docs/picoOS_API.md`).
 
+A debug build adds a line to `info`: `Lock debug: on, 5000 ms timeout`.
+
+### On hardware
+
+`hwtest/run.py --kit <debug kit> --slow` runs the whole hardware suite on a debug build: it shows that normal waits do not trip the detector. The runner sees `Lock debug: on` in `info` and adds the `lockdebug` feature, which enables `test_90_panic.test_deadlock_report`. That test runs `run hwtest deadlock`, a mode built only into debug builds: one thread keeps a mutex, a second blocks on it, and the test checks that the report names the waiter, the holder and the line of each `kmutex_lock()`. Build the kit in its own directory, for example:
+
+```bash
+cmake -B builds/pico2w_LOCKDBG -DPICO_BOARD=pico2_w -DPICOOS_DISPLAY_ENABLE=OFF -DPICOOS_LOCK_DEBUG=ON
+make -j$(nproc) -C builds/pico2w_LOCKDBG
+python3 hwtest/run.py --kit builds/pico2w_LOCKDBG/src/pico2wos-v<ver>.uf2 --slow
+```
+
 ### How it works
 
 | Mechanism | Covers |
@@ -483,7 +495,7 @@ When `PICOOS_LOCK_DEBUG` is defined, the public lock API is replaced by macros t
 // etc. for ksemaphore_wait, event_flags_wait, mqueue_send, mqueue_recv
 ```
 
-Before calling `sched_block()`, each `_dbg` variant records on the blocking thread's TCB:
+Each `_dbg` variant runs the same wait loop as its plain function (`mutex_lock_at()`, `semaphore_wait_at()`, … in `sync.c`), passing the caller's file and line. Before the thread blocks, `note_block()` records on its TCB:
 
 | Field | Contents |
 |---|---|
@@ -493,7 +505,7 @@ Before calling `sched_block()`, each `_dbg` variant records on the blocking thre
 | `blk_holder_tid` | TID of the current lock holder at block time |
 | `blk_holder_file` / `blk_holder_line` | Where the holder acquired the lock |
 
-These fields are cleared when the thread is unblocked and re-acquires the lock.
+`blk_holder_*` is set only for a mutex (-1/NULL/0 otherwise). `note_unblock()` clears `blk_time_us` each time the thread is woken.
 
 ---
 

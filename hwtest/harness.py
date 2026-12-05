@@ -40,7 +40,7 @@ class Context:
     version: str | None        # "0.4.8", parsed from the kit name
     board: str                 # pico | picow | pico2 | pico2w
     variant: str               # ND | D | D2
-    # wifi, ap, bt, display, led, slow, network
+    # wifi, ap, bt, display, led, slow, network, lockdebug
     features: set[str] = field(default_factory=set)
     notes: list[str] = field(default_factory=list)
 

@@ -304,6 +304,43 @@ static void wake_one(tcb_t **head)
     }
 }
 
+/* note_block / note_unblock — in a PICOOS_LOCK_DEBUG build, record on the
+ * calling thread's TCB where it blocks, on what, and, when it waits for a
+ * mutex (holder != NULL), who holds it, so a deadlock report can name them;
+ * clear the mark once woken.  In other builds they do nothing.  The caller
+ * holds the primitive's lock.  Each blocking primitive below has one wait
+ * loop, used by both its plain entry point (file NULL, line 0) and its _dbg
+ * one, which passes the caller's file and line. */
+#ifdef PICOOS_LOCK_DEBUG
+static void note_block(const char *what, const char *file, int line,
+                       const kmutex_t *holder)
+{
+    tcb_t *self = (tcb_t *)CURRENT_TCB;
+    self->blk_time_us     = time_us_64();
+    self->blk_file        = file;
+    self->blk_line        = line;
+    self->blk_what        = what;
+    self->blk_holder_tid  = (holder != NULL) ? holder->owner_tid : -1;
+    self->blk_holder_file = (holder != NULL) ? holder->acq_file  : NULL;
+    self->blk_holder_line = (holder != NULL) ? holder->acq_line  : 0;
+}
+
+static void note_unblock(void)
+{
+    ((tcb_t *)CURRENT_TCB)->blk_time_us = 0u;
+}
+#else
+static inline void note_block(const char *what, const char *file, int line,
+                              const kmutex_t *holder)
+{
+    (void)what; (void)file; (void)line; (void)holder;
+}
+
+static inline void note_unblock(void)
+{
+}
+#endif
+
 /* sync_kill — one attempt at killing t; task_kill_thread() repeats it on
  * KILL_RETRY.  If t is on a waiter list, take that list's lock first (lock
  * order: the primitive's, then sched_lock), so sched_kill() can mark a
@@ -355,7 +392,9 @@ void kmutex_init(kmutex_t *m)
 #endif
 }
 
-void kmutex_lock(kmutex_t *m)
+/* mutex_lock_at — the wait loop of kmutex_lock() and kmutex_lock_dbg().
+ * file/line say where the caller is (NULL/0 from kmutex_lock()). */
+static void mutex_lock_at(kmutex_t *m, const char *file, int line)
 {
     while (1) {
         uint32_t irq_save = spinlock_irq_acquire(&m->spin);
@@ -364,18 +403,30 @@ void kmutex_lock(kmutex_t *m)
             /* Mutex is free — claim it. */
             m->owner_tid = (int32_t)CURRENT_TCB->tid;
             m->count     = 1u;
+#ifdef PICOOS_LOCK_DEBUG
+            m->acq_file    = file;
+            m->acq_line    = line;
+            m->acq_time_us = time_us_64();
+#endif
             CURRENT_TCB->mutex_depth++;   /* a kill now waits for unlock */
             spinlock_irq_release(&m->spin, irq_save);
             return;
         }
 
         /* Mutex is held by another thread — block and yield. */
+        note_block("mutex", file, line, m);
         block_current(&m->waiters, &m->spin);
         spinlock_irq_release(&m->spin, irq_save);
 
         /* When we are unblocked the mutex may still be held; loop. */
         sched_yield();
+        note_unblock();
     }
+}
+
+void kmutex_lock(kmutex_t *m)
+{
+    mutex_lock_at(m, NULL, 0);
 }
 
 bool kmutex_trylock(kmutex_t *m)
@@ -430,45 +481,6 @@ bool kmutex_unlock(kmutex_t *m)
     return true;
 }
 
-#ifdef PICOOS_LOCK_DEBUG
-void kmutex_lock_dbg(kmutex_t *m, const char *file, int line)
-{
-    while (1) {
-        uint32_t irq_save = spinlock_irq_acquire(&m->spin);
-
-        if (m->owner_tid == -1) {
-            m->owner_tid   = (int32_t)CURRENT_TCB->tid;
-            m->count       = 1u;
-            m->acq_file    = file;
-            m->acq_line    = line;
-            m->acq_time_us = time_us_64();
-            /* Record location on the spinlock for spinlock-level diagnostics. */
-            m->spin.acq_file = file;
-            m->spin.acq_line = line;
-            CURRENT_TCB->mutex_depth++;   /* a kill now waits for unlock */
-            spinlock_irq_release(&m->spin, irq_save);
-            return;
-        }
-
-        /* Record blocking info on the TCB before yielding. */
-        ((tcb_t *)CURRENT_TCB)->blk_time_us     = time_us_64();
-        ((tcb_t *)CURRENT_TCB)->blk_file        = file;
-        ((tcb_t *)CURRENT_TCB)->blk_line        = line;
-        ((tcb_t *)CURRENT_TCB)->blk_what        = "mutex";
-        ((tcb_t *)CURRENT_TCB)->blk_holder_tid  = m->owner_tid;
-        ((tcb_t *)CURRENT_TCB)->blk_holder_file = m->acq_file;
-        ((tcb_t *)CURRENT_TCB)->blk_holder_line = m->acq_line;
-
-        block_current(&m->waiters, &m->spin);
-        spinlock_irq_release(&m->spin, irq_save);
-        sched_yield();
-
-        /* Unblocked — clear block marker and loop to re-check. */
-        ((tcb_t *)CURRENT_TCB)->blk_time_us = 0u;
-    }
-}
-#endif
-
 /* =========================================================================
  * Semaphore
  * ========================================================================= */
@@ -480,7 +492,8 @@ void ksemaphore_init(ksemaphore_t *s, int32_t initial_count)
     s->waiters = NULL;
 }
 
-void ksemaphore_wait(ksemaphore_t *s)
+/* semaphore_wait_at — the wait loop of ksemaphore_wait() and its _dbg. */
+static void semaphore_wait_at(ksemaphore_t *s, const char *file, int line)
 {
     while (1) {
         uint32_t irq_save = spinlock_irq_acquire(&s->spin);
@@ -492,11 +505,18 @@ void ksemaphore_wait(ksemaphore_t *s)
         }
 
         /* Count is 0 — block without touching count. */
+        note_block("semaphore", file, line, NULL);
         block_current(&s->waiters, &s->spin);
         spinlock_irq_release(&s->spin, irq_save);
 
         sched_yield();
+        note_unblock();
     }
+}
+
+void ksemaphore_wait(ksemaphore_t *s)
+{
+    semaphore_wait_at(s, NULL, 0);
 }
 
 void ksemaphore_signal(ksemaphore_t *s)
@@ -511,35 +531,6 @@ void ksemaphore_signal(ksemaphore_t *s)
     spinlock_irq_release(&s->spin, irq_save);
 }
 
-#ifdef PICOOS_LOCK_DEBUG
-void ksemaphore_wait_dbg(ksemaphore_t *s, const char *file, int line)
-{
-    while (1) {
-        uint32_t irq_save = spinlock_irq_acquire(&s->spin);
-
-        if (s->count > 0) {
-            s->count--;
-            spinlock_irq_release(&s->spin, irq_save);
-            return;
-        }
-
-        ((tcb_t *)CURRENT_TCB)->blk_time_us     = time_us_64();
-        ((tcb_t *)CURRENT_TCB)->blk_file        = file;
-        ((tcb_t *)CURRENT_TCB)->blk_line        = line;
-        ((tcb_t *)CURRENT_TCB)->blk_what        = "semaphore";
-        ((tcb_t *)CURRENT_TCB)->blk_holder_tid  = -1;
-        ((tcb_t *)CURRENT_TCB)->blk_holder_file = NULL;
-        ((tcb_t *)CURRENT_TCB)->blk_holder_line = 0;
-
-        block_current(&s->waiters, &s->spin);
-        spinlock_irq_release(&s->spin, irq_save);
-        sched_yield();
-
-        ((tcb_t *)CURRENT_TCB)->blk_time_us = 0u;
-    }
-}
-#endif
-
 /* =========================================================================
  * Event flags
  * ========================================================================= */
@@ -550,16 +541,6 @@ void ksemaphore_wait_dbg(ksemaphore_t *s, const char *file, int line)
 static bool event_satisfied(uint32_t flags, uint32_t mask, bool wait_for_all)
 {
     return wait_for_all ? (flags & mask) == mask : (flags & mask) != 0u;
-}
-
-/* event_block — block the calling thread until its condition may be met.  The
- * caller holds e's lock, then releases it and yields. */
-static void event_block(event_flags_t *e, uint32_t mask, bool wait_for_all)
-{
-    tcb_t *self = (tcb_t *)CURRENT_TCB;
-    self->wait_mask    = mask;
-    self->wait_for_all = wait_for_all;
-    block_current(&e->waiters, &e->spin);
 }
 
 void event_flags_init(event_flags_t *e)
@@ -595,7 +576,9 @@ void event_flags_clear(event_flags_t *e, uint32_t mask)
     spinlock_irq_release(&e->spin, irq_save);
 }
 
-uint32_t event_flags_wait(event_flags_t *e, uint32_t mask, bool wait_for_all)
+/* event_flags_wait_at — the wait loop of event_flags_wait() and its _dbg. */
+static uint32_t event_flags_wait_at(event_flags_t *e, uint32_t mask, bool wait_for_all,
+                                    const char *file, int line)
 {
     while (1) {
         uint32_t irq_save = spinlock_irq_acquire(&e->spin);
@@ -606,44 +589,24 @@ uint32_t event_flags_wait(event_flags_t *e, uint32_t mask, bool wait_for_all)
             return result;
         }
 
-        /* Not yet satisfied — block this thread. */
-        event_block(e, mask, wait_for_all);
+        /* Not yet satisfied — leave the condition in the TCB and block. */
+        tcb_t *self = (tcb_t *)CURRENT_TCB;
+        self->wait_mask    = mask;
+        self->wait_for_all = wait_for_all;
+        note_block("event_flags", file, line, NULL);
+        block_current(&e->waiters, &e->spin);
         spinlock_irq_release(&e->spin, irq_save);
 
         sched_yield();
+        note_unblock();
         /* Loop back to re-check in case of spurious wakeup. */
     }
 }
 
-#ifdef PICOOS_LOCK_DEBUG
-uint32_t event_flags_wait_dbg(event_flags_t *e, uint32_t mask, bool wait_for_all,
-                               const char *file, int line)
+uint32_t event_flags_wait(event_flags_t *e, uint32_t mask, bool wait_for_all)
 {
-    while (1) {
-        uint32_t irq_save = spinlock_irq_acquire(&e->spin);
-
-        if (event_satisfied(e->flags, mask, wait_for_all)) {
-            uint32_t result = e->flags;
-            spinlock_irq_release(&e->spin, irq_save);
-            return result;
-        }
-
-        ((tcb_t *)CURRENT_TCB)->blk_time_us     = time_us_64();
-        ((tcb_t *)CURRENT_TCB)->blk_file        = file;
-        ((tcb_t *)CURRENT_TCB)->blk_line        = line;
-        ((tcb_t *)CURRENT_TCB)->blk_what        = "event_flags";
-        ((tcb_t *)CURRENT_TCB)->blk_holder_tid  = -1;
-        ((tcb_t *)CURRENT_TCB)->blk_holder_file = NULL;
-        ((tcb_t *)CURRENT_TCB)->blk_holder_line = 0;
-
-        event_block(e, mask, wait_for_all);
-        spinlock_irq_release(&e->spin, irq_save);
-        sched_yield();
-
-        ((tcb_t *)CURRENT_TCB)->blk_time_us = 0u;
-    }
+    return event_flags_wait_at(e, mask, wait_for_all, NULL, 0);
 }
-#endif
 
 /* =========================================================================
  * Message queue
@@ -661,158 +624,131 @@ void mqueue_init(mqueue_t *q, uint32_t msg_size)
     memset(q->buf, 0, sizeof(q->buf));
 }
 
-void mqueue_send(mqueue_t *q, const void *msg)
+/* mq_put_locked / mq_get_locked — copy one message into / out of the ring
+ * and wake one thread waiting on the other side.  The caller holds q's lock
+ * and has checked that there is room / a message. */
+static void mq_put_locked(mqueue_t *q, const void *msg)
+{
+    memcpy(q->buf[q->tail], msg, q->msg_size);
+    q->tail = (q->tail + 1u) % MQ_MAX_MSG;
+    q->count++;
+    wake_one(&q->recv_waiters);
+}
+
+static void mq_get_locked(mqueue_t *q, void *msg_out)
+{
+    memcpy(msg_out, q->buf[q->head], q->msg_size);
+    q->head = (q->head + 1u) % MQ_MAX_MSG;
+    q->count--;
+    wake_one(&q->send_waiters);
+}
+
+/* mqueue_send_at / mqueue_recv_at — the wait loops of mqueue_send() and
+ * mqueue_recv() and their _dbg variants. */
+static void mqueue_send_at(mqueue_t *q, const void *msg, const char *file, int line)
 {
     while (1) {
         uint32_t irq_save = spinlock_irq_acquire(&q->spin);
 
         if (q->count < MQ_MAX_MSG) {
-            /* Space available — copy message into ring buffer. */
-            memcpy(q->buf[q->tail], msg, q->msg_size);
-            q->tail = (q->tail + 1u) % MQ_MAX_MSG;
-            q->count++;
-
-            /* Wake a waiting receiver if any. */
-            wake_one(&q->recv_waiters);
-
+            mq_put_locked(q, msg);
             spinlock_irq_release(&q->spin, irq_save);
             return;
         }
 
         /* Queue full — block sender. */
+        note_block("mqueue_send", file, line, NULL);
         block_current(&q->send_waiters, &q->spin);
         spinlock_irq_release(&q->spin, irq_save);
 
         sched_yield();
+        note_unblock();
     }
 }
 
-void mqueue_recv(mqueue_t *q, void *msg_out)
+static void mqueue_recv_at(mqueue_t *q, void *msg_out, const char *file, int line)
 {
     while (1) {
         uint32_t irq_save = spinlock_irq_acquire(&q->spin);
 
         if (q->count > 0u) {
-            /* Data available — copy out of ring buffer. */
-            memcpy(msg_out, q->buf[q->head], q->msg_size);
-            q->head = (q->head + 1u) % MQ_MAX_MSG;
-            q->count--;
-
-            /* Wake a waiting sender if any. */
-            wake_one(&q->send_waiters);
-
+            mq_get_locked(q, msg_out);
             spinlock_irq_release(&q->spin, irq_save);
             return;
         }
 
         /* Queue empty — block receiver. */
+        note_block("mqueue_recv", file, line, NULL);
         block_current(&q->recv_waiters, &q->spin);
         spinlock_irq_release(&q->spin, irq_save);
 
         sched_yield();
+        note_unblock();
     }
+}
+
+void mqueue_send(mqueue_t *q, const void *msg)
+{
+    mqueue_send_at(q, msg, NULL, 0);
+}
+
+void mqueue_recv(mqueue_t *q, void *msg_out)
+{
+    mqueue_recv_at(q, msg_out, NULL, 0);
 }
 
 bool mqueue_try_send(mqueue_t *q, const void *msg)
 {
     uint32_t irq_save = spinlock_irq_acquire(&q->spin);
-
-    if (q->count >= MQ_MAX_MSG) {
-        spinlock_irq_release(&q->spin, irq_save);
-        return false;
+    bool     ok       = (q->count < MQ_MAX_MSG);
+    if (ok) {
+        mq_put_locked(q, msg);
     }
-
-    memcpy(q->buf[q->tail], msg, q->msg_size);
-    q->tail = (q->tail + 1u) % MQ_MAX_MSG;
-    q->count++;
-
-    wake_one(&q->recv_waiters);
-
     spinlock_irq_release(&q->spin, irq_save);
-    return true;
+    return ok;
 }
 
 bool mqueue_try_recv(mqueue_t *q, void *msg_out)
 {
     uint32_t irq_save = spinlock_irq_acquire(&q->spin);
-
-    if (q->count == 0u) {
-        spinlock_irq_release(&q->spin, irq_save);
-        return false;
+    bool     ok       = (q->count > 0u);
+    if (ok) {
+        mq_get_locked(q, msg_out);
     }
-
-    memcpy(msg_out, q->buf[q->head], q->msg_size);
-    q->head = (q->head + 1u) % MQ_MAX_MSG;
-    q->count--;
-
-    wake_one(&q->send_waiters);
-
     spinlock_irq_release(&q->spin, irq_save);
-    return true;
+    return ok;
 }
 
+/* =========================================================================
+ * PICOOS_LOCK_DEBUG entry points
+ *
+ * The macros in sync.h send kmutex_lock() etc. here with the caller's file
+ * and line.  Each is the same wait loop as the plain function.
+ * ========================================================================= */
 #ifdef PICOOS_LOCK_DEBUG
+void kmutex_lock_dbg(kmutex_t *m, const char *file, int line)
+{
+    mutex_lock_at(m, file, line);
+}
+
+void ksemaphore_wait_dbg(ksemaphore_t *s, const char *file, int line)
+{
+    semaphore_wait_at(s, file, line);
+}
+
+uint32_t event_flags_wait_dbg(event_flags_t *e, uint32_t mask, bool wait_for_all,
+                              const char *file, int line)
+{
+    return event_flags_wait_at(e, mask, wait_for_all, file, line);
+}
+
 void mqueue_send_dbg(mqueue_t *q, const void *msg, const char *file, int line)
 {
-    while (1) {
-        uint32_t irq_save = spinlock_irq_acquire(&q->spin);
-
-        if (q->count < MQ_MAX_MSG) {
-            memcpy(q->buf[q->tail], msg, q->msg_size);
-            q->tail = (q->tail + 1u) % MQ_MAX_MSG;
-            q->count++;
-
-            wake_one(&q->recv_waiters);
-
-            spinlock_irq_release(&q->spin, irq_save);
-            return;
-        }
-
-        ((tcb_t *)CURRENT_TCB)->blk_time_us     = time_us_64();
-        ((tcb_t *)CURRENT_TCB)->blk_file        = file;
-        ((tcb_t *)CURRENT_TCB)->blk_line        = line;
-        ((tcb_t *)CURRENT_TCB)->blk_what        = "mqueue_send";
-        ((tcb_t *)CURRENT_TCB)->blk_holder_tid  = -1;
-        ((tcb_t *)CURRENT_TCB)->blk_holder_file = NULL;
-        ((tcb_t *)CURRENT_TCB)->blk_holder_line = 0;
-
-        block_current(&q->send_waiters, &q->spin);
-        spinlock_irq_release(&q->spin, irq_save);
-        sched_yield();
-
-        ((tcb_t *)CURRENT_TCB)->blk_time_us = 0u;
-    }
+    mqueue_send_at(q, msg, file, line);
 }
 
 void mqueue_recv_dbg(mqueue_t *q, void *msg_out, const char *file, int line)
 {
-    while (1) {
-        uint32_t irq_save = spinlock_irq_acquire(&q->spin);
-
-        if (q->count > 0u) {
-            memcpy(msg_out, q->buf[q->head], q->msg_size);
-            q->head = (q->head + 1u) % MQ_MAX_MSG;
-            q->count--;
-
-            wake_one(&q->send_waiters);
-
-            spinlock_irq_release(&q->spin, irq_save);
-            return;
-        }
-
-        ((tcb_t *)CURRENT_TCB)->blk_time_us     = time_us_64();
-        ((tcb_t *)CURRENT_TCB)->blk_file        = file;
-        ((tcb_t *)CURRENT_TCB)->blk_line        = line;
-        ((tcb_t *)CURRENT_TCB)->blk_what        = "mqueue_recv";
-        ((tcb_t *)CURRENT_TCB)->blk_holder_tid  = -1;
-        ((tcb_t *)CURRENT_TCB)->blk_holder_file = NULL;
-        ((tcb_t *)CURRENT_TCB)->blk_holder_line = 0;
-
-        block_current(&q->recv_waiters, &q->spin);
-        spinlock_irq_release(&q->spin, irq_save);
-        sched_yield();
-
-        ((tcb_t *)CURRENT_TCB)->blk_time_us = 0u;
-    }
+    mqueue_recv_at(q, msg_out, file, line);
 }
 #endif /* PICOOS_LOCK_DEBUG */

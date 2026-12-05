@@ -27,7 +27,6 @@ entries are both, and say so.
 |---|---|---|---|
 | 45 | Medium | console | USB stops while a thread that is printing is starved by busy ones |
 | 36 | Low | size | lwIP asserts still built in |
-| 38 | Low | cleanup | Duplicated code in the shell and `sync.c` |
 | 46 | Low | wifi | About 0.2% of pings to the board's own access point are lost when idle; power saving suspected |
 
 ---
@@ -73,13 +72,6 @@ Two things that look like savings but stay:
   `shell_print`.
 - **`LWIP_TCP`**: the WiFi console and other projects use it.
 
-### #38 — Duplicated code
-
-- `src/shell/shell.c`: `fs write` and `fs append` each join their arguments.
-  (`shell_run()` no longer repeats `shell_readline()`: it calls it, since 0.7.3.)
-- `src/kernel/sync.c`: each of the five `*_dbg` variants copies its blocking
-  loop (debug builds only).
-
 ### #46 — Pings to the access point are lost when idle
 
 **Where:** `wifi_init()` in `src/kernel/wifi.c`; `wifi_ap_start()` in
@@ -117,6 +109,7 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
+| 38 | Duplicated code: each `_dbg` lock variant in `sync.c` copied its function's wait loop, the queue functions copied the ring copy, and `fs write`/`fs append` each joined their arguments. One copy of each now | 0.7.4 | |
 | 53 | WiFi console: a line or `fs write` one computer left unfinished was continued by the next, which also got input the first had sent and the shell had not read; `console.py --host` did not notice a reset board until something was typed | 0.7.3 | 265267b |
 | 52 | DHCP server: with all addresses taken, a new computer got the address of one still joined; a declined address was offered again and again | 0.7.3 | 265267b |
 | 51 | `mem_report.py` counted the core stacks as free SRAM; the WiFi packet pool was twice as large as needed, and one sender could take all of it; the WiFi console's buffers were there even if it never ran | 0.7.2 | 15409b0 |

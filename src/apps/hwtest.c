@@ -45,6 +45,8 @@
  *   run hwtest fpu             self-checking: FPU registers survive context switches (#57)
  *   run hwtest fault0, fault1  host-checked: the message after a CPU fault; halts the system (#58)
  *   run hwtest overflow        host-checked: the same for a stack overflow (#22)
+ *   run hwtest deadlock        host-checked: the PICOOS_LOCK_DEBUG report; halts
+ *                              the system (PICOOS_LOCK_DEBUG builds only)
  *   run hwtest print           host-checked: three threads print at once (#44)
  *   run hwtest holdmutex       holder: lock a mutex for HOLD_MS, then unlock
  *   run hwtest holdfile        holder: keep hwt_hold.txt open for writing, forever
@@ -1456,6 +1458,41 @@ static void mode_fault0(void)   { pn_start(pn_bad_read, THREAD_AFFINITY_C0); }
 static void mode_fault1(void)   { pn_start(pn_bad_read, THREAD_AFFINITY_C1); }
 static void mode_overflow(void) { pn_start(pn_overflow, THREAD_AFFINITY_ANY); }
 
+#ifdef PICOOS_LOCK_DEBUG
+/* =========================================================================
+ * deadlock — PICOOS_LOCK_DEBUG builds only.  This thread locks a mutex and
+ * never unlocks it; hwt-dlwait blocks on it.  After PICOOS_LOCK_TIMEOUT_MS
+ * the SysTick scan finds the waiter and the system halts with a report.
+ * Each side prints its TID and the line of its kmutex_lock() first, so the
+ * host can check that the report names the right threads and places.
+ * ========================================================================= */
+static kmutex_t dl_mutex;
+
+static void dl_waiter(void *arg)
+{
+    (void)arg;
+    shell_print("[hwtest] deadlock: waiter tid %d locks at line %d\r\n",
+                sys_gettid(), __LINE__ + 1);
+    kmutex_lock(&dl_mutex);
+    shell_print("[hwtest] deadlock: the waiter got the mutex\r\n");
+    kmutex_unlock(&dl_mutex);
+}
+
+static void mode_deadlock(void)
+{
+    kmutex_init(&dl_mutex);
+    shell_print("[hwtest] deadlock: holder tid %d locks at line %d\r\n",
+                sys_gettid(), __LINE__ + 1);
+    kmutex_lock(&dl_mutex);
+    wk_start("hwt-dlwait", dl_waiter, 0, 4u, THREAD_AFFINITY_ANY);
+    shell_print("[hwtest] deadlock: expect a report after %u ms\r\n",
+                (unsigned)PICOOS_LOCK_TIMEOUT_MS);
+    for (;;) {
+        sys_sleep(1000);   /* sleeping, not blocked: only the waiter is reported */
+    }
+}
+#endif
+
 /* =========================================================================
  * Entry point
  * ========================================================================= */
@@ -1485,6 +1522,9 @@ static const hwtest_mode_t modes[] = {
     { "fault0",     mode_fault0,     false, "crash on core 0: HALTS THE SYSTEM (#58)" },
     { "fault1",     mode_fault1,     false, "crash on core 1: HALTS THE SYSTEM (#58)" },
     { "overflow",   mode_overflow,   false, "overflow a stack: HALTS THE SYSTEM (#22)" },
+#ifdef PICOOS_LOCK_DEBUG
+    { "deadlock",   mode_deadlock,   false, "block on a mutex for good: HALTS THE SYSTEM" },
+#endif
     { "holdmutex",  mode_holdmutex,  false, "hold a mutex for 3 s" },
     { "holdfile",   mode_holdfile,   false, "keep hwt_hold.txt open for writing" },
     { "leakfile",   mode_leakfile,   false, "exit with hwt_leak.txt still open" },

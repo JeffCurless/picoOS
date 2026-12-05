@@ -178,7 +178,10 @@ def set_up_board(ctx: Context) -> bool:
     except PicoError as e:
         print(f"SETUP FAILED: {e}")
         return False
-    log = os.path.relpath(ctx.pico.log.name, ROOT) if ctx.pico.log else "-"
+    # Not in the kit's name: a PICOOS_LOCK_DEBUG build says so in `info`.
+    if "Lock debug: on" in ctx.pico.cmd("info"):
+        ctx.features.add("lockdebug")
+    log =os.path.relpath(ctx.pico.log.name, ROOT) if ctx.pico.log else "-"
     print(f"board {ctx.board}, variant {ctx.variant}, features "
           f"{','.join(sorted(ctx.features)) or '-'}; log {log}\n")
     return True

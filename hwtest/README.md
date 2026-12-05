@@ -21,6 +21,7 @@ python3 hwtest/run.py --kit kits/picowos_D-v0.4.8.uf2
 python3 hwtest/run.py -v             # echo the device output live
 python3 hwtest/run.py --slow         # also run slow tests (scantest, ~75 s)
 python3 hwtest/run.py --list
+python3 hwtest/run.py --kit builds/<dir>/src/<kit>.uf2   # e.g. a PICOOS_LOCK_DEBUG build
 ```
 
 Requirements:
@@ -59,7 +60,7 @@ The tests create files named `hwt_*.txt` and delete them afterwards. A
 | `test_40_gpio.py` | What `/dev/gpio` allows and refuses (#16, #32). **Drives GPIO 22**, which must have nothing connected |
 | `test_45_demo.py` | A waiting `consumer` gets messages from every `producer` started after it (#10) |
 | `test_46_launch.py` | `run` arguments are freed (#34), an unknown app is reported, two runs of `pi` do not disturb each other (#19), and `AUTORUN=` and `BUTTONx=` lines are read (#23). Reboots, and puts an existing `config.txt` back |
-| `test_90_panic.py` | A CPU fault on either core and a stack overflow halt the system with a message, also while threads print (#58, #22). Resets the board with `picotool reboot -f` |
+| `test_90_panic.py` | A CPU fault on either core and a stack overflow halt the system with a message, also while threads print (#58, #22). On a `PICOOS_LOCK_DEBUG` build, a thread blocked on a mutex past the timeout halts it with a report naming the waiter, the holder and the line of each lock. Resets the board with `picotool reboot -f` |
 | `../src/apps/hwtest.c` | Device side: `run hwtest <mode>` |
 
 ## Commands go in step with the shell, never on a timer
@@ -127,6 +128,7 @@ apps) handles those in two ways:
 | `locks` | self-checking | 12 spinlocks, taken from both cores around a counter; the spinlocks of 8 mutexes held at once; a mutex that only its owner can unlock (#20); four event-flag waiters. Also prints what a mutex costs (#13) |
 | `fault0`, `fault1` | host-checked | a thread on that core reads from a bad address while two others print: the system halts with a message (#58). Reset with `picotool reboot -f` |
 | `overflow` | host-checked | the same for a stack overflow (#22) |
+| `deadlock` | host-checked | `PICOOS_LOCK_DEBUG` builds only: the mode's thread keeps a mutex and `hwt-dlwait` blocks on it; after `PICOOS_LOCK_TIMEOUT_MS` the system halts with the deadlock report. Each side first prints its TID and the line of its `kmutex_lock()` |
 | `print` | host-checked | three threads print 300 numbered lines each at once, on both cores; the host checks that each arrived whole and in order (#44) |
 | `holdmutex` | holder | holds a mutex for 3 s, then releases it |
 | `holdfile` | holder | keeps `hwt_hold.txt` open for writing, forever |
@@ -187,7 +189,7 @@ def test_wifi_status(ctx: Context) -> None:
 unless it says PASS. Run `./build lint` after a change: pylint and mypy must pass.
 
 `ctx` carries `pico`, `kit`, `version`, `board`, `variant` and `features`
-(`wifi`, `bt`, `display`, `led`, and `slow` with `--slow`), and
+(`wifi`, `ap`, `bt`, `display`, `led` from the kit's name; `slow` with `--slow`; `network` with `HWTEST_SSID`; `lockdebug` when `info` shows `Lock debug: on`), and
 `ctx.info(text)` prints a report under the test's result. Use `check()` rather than `assert`. Delete
 any files you create in a `finally:` block. If a test needs timing tighter
 than a shell round trip, add a mode to `hwtest.c` rather than adding sleeps

@@ -462,6 +462,20 @@ static bool fs_name_fits(const char *cmd, const char *name)
     return false;
 }
 
+/* join_line — argv[first..argc-1] joined by single spaces, then "\n", into
+ * buf.  What does not fit in size - 1 characters is cut off, newline
+ * included.  Returns the length. */
+static uint32_t join_line(char *buf, size_t size, int argc, char **argv, int first)
+{
+    buf[0] = '\0';
+    for (int i = first; i < argc; i++) {
+        if (i > first) strncat(buf, " ", size - strlen(buf) - 1u);
+        strncat(buf, argv[i], size - strlen(buf) - 1u);
+    }
+    strncat(buf, "\n", size - strlen(buf) - 1u);
+    return (uint32_t)strlen(buf);
+}
+
 /* fs write <file>          — interactive multi-line mode (end with '.' alone)
  * fs write <file> <text>   — write a single line and newline, overwriting file
  * fs append <file> <text>  — append a line and newline to an existing file
@@ -495,13 +509,8 @@ static int cmd_fs(int argc, char **argv)
         if (argc >= 4) {
             /* Single-line mode: join remaining tokens with spaces, add newline. */
             char line[SHELL_LINE_MAX];
-            line[0] = '\0';
-            for (int i = 3; i < argc; i++) {
-                if (i > 3) strncat(line, " ", sizeof(line) - strlen(line) - 1u);
-                strncat(line, argv[i], sizeof(line) - strlen(line) - 1u);
-            }
-            strncat(line, "\n", sizeof(line) - strlen(line) - 1u);
-            total = vfs_write(fd, (const uint8_t *)line, (uint32_t)strlen(line));
+            uint32_t len = join_line(line, sizeof(line), argc, argv, 3);
+            total = vfs_write(fd, (const uint8_t *)line, len);
         } else {
             /* Multi-line interactive mode.  Read lines until '.' alone. */
             shell_print("Entering multi-line mode for '%s'.\r\n", argv[2]);
@@ -560,15 +569,9 @@ static int cmd_fs(int argc, char **argv)
         }
 
         char line[SHELL_LINE_MAX];
-        line[0] = '\0';
-        for (int i = 3; i < argc; i++) {
-            if (i > 3) strncat(line, " ", sizeof(line) - strlen(line) - 1u);
-            strncat(line, argv[i], sizeof(line) - strlen(line) - 1u);
-        }
-        strncat(line, "\n", sizeof(line) - strlen(line) - 1u);
+        uint32_t len = join_line(line, sizeof(line), argc, argv, 3);
 
-        int written = vfs_write(fd, (const uint8_t *)line,
-                                (uint32_t)strlen(line));
+        int written = vfs_write(fd, (const uint8_t *)line, len);
         if (vfs_close(fd) != 0) {
             shell_print("fs append: flash commit failed for '%s'\r\n", argv[2]);
             return -1;
@@ -805,6 +808,9 @@ static int cmd_info(int argc, char **argv)
         shell_print("Spinlocks : %u/%u claim-free HW slots in use\r\n",
                     (unsigned)spin_used, (unsigned)spin_total);
     }
+#ifdef PICOOS_LOCK_DEBUG
+    shell_print("Lock debug: on, %u ms timeout\r\n", (unsigned)PICOOS_LOCK_TIMEOUT_MS);
+#endif
 #ifdef PICOOS_WIFI_ENABLE
     shell_print("WiFi      : CYW43 (enabled)\r\n");
 #ifdef PICOOS_WIFI_AP_ENABLE
