@@ -30,7 +30,7 @@ see [Launching an app automatically](#launching-an-app-automatically).
 
 Applications interact with the kernel through the syscall wrappers in
 `kernel/syscall.h`, the synchronisation primitives in `kernel/sync.h`, the
-filesystem in `kernel/fs.h`, devices via `kernel/dev.h`, console output via
+filesystem through `kernel/vfs.h`, devices via `kernel/dev.h`, console output via
 `shell/shell.h`, and (on pico_w / pico2_w) networking via `kernel/wifi.h` and
 Bluetooth scanning via `kernel/bluetooth.h`.  Apps must not include
 `kernel/arch.h`.
@@ -88,7 +88,7 @@ Minimal template — `src/apps/myapp.c`:
 ```c
 #include "myapp.h"
 #include "../kernel/syscall.h"   /* sys_sleep, sys_yield, sys_exit */
-#include "../kernel/fs.h"        /* fs_open, fs_read, fs_write, fs_close */
+#include "../kernel/vfs.h"       /* vfs_open, vfs_read, vfs_write, vfs_close */
 #include "../shell/shell.h"      /* shell_print */
 
 #include <stdint.h>
@@ -221,13 +221,13 @@ make -j$(nproc) -C builds/pico
 
 `build` at the repository root is a script, not a directory — don't pass it to
 `cmake -B`.  The output is named after the board and display variant, for
-example `builds/pico/src/picoos_D-v0.3.9.uf2` for a pico + Display Pack build.
+example `builds/pico/src/picoos_D-v0.7.4.uf2` for a pico + Display Pack build.
 
 Flash to the Pico:
 
 ```bash
 # Option A: drag-and-drop (hold BOOTSEL while plugging in USB)
-cp builds/pico/src/picoos_D-v0.3.9.uf2 /media/$USER/RPI-RP2/
+cp builds/pico/src/picoos_D-v0.7.4.uf2 /media/$USER/RPI-RP2/
 
 # Option B: from the running shell (reboots into BOOTSEL automatically)
 pico> update
@@ -262,8 +262,11 @@ Available apps:
   consumer
   sensor
   pi
+  hwtest
   myapp
 ```
+
+(`scantest` is listed too on pico_w / pico2_w.)
 
 ### Passing an argument
 
@@ -299,7 +302,7 @@ All headers are under `src/kernel/`.  Include them with relative paths from
 ```c
 #include "../kernel/syscall.h"
 #include "../kernel/sync.h"
-#include "../kernel/fs.h"
+#include "../kernel/vfs.h"
 ```
 
 ### Scheduling
@@ -391,27 +394,32 @@ shell_print("got %u\r\n", (unsigned)in.value);
 
 ### Filesystem
 
-Declared in `kernel/fs.h`:
+Apps open files through the VFS, declared in `kernel/vfs.h`.  (`kernel/fs.h`
+has the lower-level `fs_*` calls; a descriptor from `vfs_open()` belongs to
+the app's process and is closed for it if the app dies, so apps should use
+the VFS.)
 
 ```c
 /* Write a string to a file. */
-int fd = fs_open("data.txt", VFS_O_WRONLY | VFS_O_CREAT | VFS_O_TRUNC);
+int fd = vfs_open("data.txt", VFS_O_WRONLY | VFS_O_CREAT | VFS_O_TRUNC);
 if (fd >= 0) {
     const char *msg = "hello flash";
-    fs_write(fd, (const uint8_t *)msg, strlen(msg));
-    fs_close(fd);   /* data is committed to flash on close */
+    int w = vfs_write(fd, (const uint8_t *)msg, (uint32_t)strlen(msg));
+    if (vfs_close(fd) != 0 || w < 0) {   /* data is committed to flash on close */
+        shell_print("write failed\r\n");
+    }
 }
 
 /* Read it back. */
-fd = fs_open("data.txt", VFS_O_RDONLY);
+fd = vfs_open("data.txt", VFS_O_RDONLY);
 if (fd >= 0) {
     uint8_t buf[64];
-    int n = fs_read(fd, buf, sizeof(buf) - 1u);
+    int n = vfs_read(fd, buf, sizeof(buf) - 1u);
     if (n > 0) {
         buf[n] = '\0';
         shell_print("read: %s\r\n", (char *)buf);
     }
-    fs_close(fd);
+    (void)vfs_close(fd);
 }
 ```
 
@@ -464,13 +472,14 @@ make the console unresponsive.
 
 ### Stack size
 
-Pass one of the constants from `kernel/task.h` as the stack size when the
-thread is created by `run`.  The `run` command always uses `DEFAULT_STACK_SIZE`
-(2 KB), and so do AUTORUN and button launches.  If your app uses deep call
-chains, large local arrays, or heavy shell_print formatting, it may need more
-stack: keep the entry function small and have it create a worker thread with
-`task_create_thread(..., DEEP_STACK_SIZE)` (see the multi-threaded example
-below).  Large buffers are better made `static` than put on the stack.
+`run`, AUTORUN and button launches all give the app's thread the
+`stack_size` from its `app_table[]` entry, or `DEFAULT_STACK_SIZE` (2 KB) if
+that is 0.  Start at 0, then measure: the `threads` STACK column and `stacks`
+show the deepest use, and `hwtest/test_30_stacks.py` suggests a size.  Worker
+threads the app creates get the size passed to `task_create_thread()`, for
+example `DEEP_STACK_SIZE` for deep call chains or heavy `shell_print`
+formatting (see the multi-threaded example below).  Large buffers are better
+made `static` than put on the stack.
 
 | Constant | Size | Suitable for |
 |----------|------|--------------|
@@ -626,7 +635,7 @@ upload a new copy with `tools/console.py --upload config.txt config.txt`), or
 2. Takes the rest of the line, without spaces around it, as the app name (up to
    31 characters).
 3. Looks it up in `app_table[]`, creates a process with a PID from 50–99 and one
-   thread with the table's priority and a `DEFAULT_STACK_SIZE` stack, and
+   thread with the table's priority and stack size, and
    prints `[shell] autorun: started ...`.
 
 ### Rules and limits
@@ -707,7 +716,7 @@ build.  If you add an app that reads its own keys, add them to this table.
 | Console freezes when app is running | App using `sleep_ms()` instead of `sys_sleep()` |
 | `!!! CPU FAULT !!!` and everything stops | Bad pointer. Run the `addr2line` command in the message on the `.elf` of this build. See "When the system stops" in `docs/picoOS_API.md`, also for `panic_hook()` |
 | `mem` shows `*** OVERFLOWED ***` | Stack too small — move work to a thread created with `DEEP_STACK_SIZE`, or make large locals `static` |
-| `fs_open` returns -1 on second write fd | Only one write fd allowed at a time — close it first |
+| `vfs_open` returns -1 for a second file opened for writing | Only one file can be open for writing at a time — close it first |
 | `shell_print` output appears corrupted | Missing `\r` before `\n` — use `\r\n` throughout |
 | AUTORUN app does not start | Name does not match `app_table[]` exactly, or it is not the first `AUTORUN=` line |
 | WiFi app works from `run` but not from a plain-pico build | Entry or source not wrapped in the `PICOOS_WIFI_ENABLE` / `PICOOS_HAS_WIFI` guards |

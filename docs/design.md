@@ -472,7 +472,7 @@ That gives students real, visible optimization opportunities.
 * Mutex, semaphore, event flags, message queues
 * Process/thread lifecycle: `kill`, `killproc`, `sleep`, `yield`
 * Memory stats, stack canaries
-* Host-native unit test suites (mem, sync, fs, vfs)
+* Host-native unit test suites (now mem, sync, task, bt, fs, vfs, scanbuf, dhcpd and the Python tools)
 
 ### Phase 3 — second core ✅ Complete
 
@@ -490,6 +490,18 @@ That gives students real, visible optimization opportunities.
 * Shell commands: `ls`, `cat`, `rm`, `fs write`, `fs append`, `fs format`
 * FS_MAX_FILES: 64 (RP2040) / 127 (RP2350); 4 KB per file
 
+### Radios and networking ✅ Complete (added along the way, pico_w / pico2_w)
+
+* WiFi station mode, one-shot and continuous scans (triple buffer, `scanbuf.c`), multicast UDP for apps
+* Bluetooth Classic inquiry and BLE scanning through BTstack
+* The board's own network (`wifi ap`): access point, DHCP server (`dhcpd.c`), shell over TCP port 7777 (`netcon.c`)
+
+### Testing and diagnostics ✅ Complete (added along the way)
+
+* Hardware test suite (`hwtest/`, `run hwtest <mode>`), on-device `scantest`
+* Scheduler event trace (`trace`), stack high-water marks (`threads`, `stacks`)
+* `panic_halt()`: both cores stop and the message repeats on USB; CPU fault report with `addr2line` hint
+
 ### Phase 5 — user services 🔲 Planned
 
 * Logger service
@@ -499,8 +511,8 @@ That gives students real, visible optimization opportunities.
 
 ### Phase 6 — teaching polish 🔲 Planned
 
-* Scheduler visualiser
-* Enhanced panic dumps
+* Scheduler visualiser (the `trace` ring is the data source)
+* Enhanced panic dumps (registers and stack beyond today's fault address and message)
 * Host-side loader / console tool improvements
 
 ## 16. Recommended implementation language

@@ -213,7 +213,7 @@ cmake -B builds/pico -DPICO_SDK_PATH="$HOME/pico-sdk" -DPICO_BOARD=pico
 make -j$(nproc) -C builds/pico
 ```
 
-A successful build produces these files in `builds/pico/src/`, named after the board, display variant and version (`<name>` below is e.g. `picoos_D-v0.3.9`):
+A successful build produces these files in `builds/pico/src/`, named after the board, display variant and version (`<name>` below is e.g. `picoos_D-v0.7.4`):
 
 | File | Purpose |
 |------|---------|
@@ -224,7 +224,7 @@ A successful build produces these files in `builds/pico/src/`, named after the b
 | `<name>.dis` | Disassembly listing |
 | `<name>.elf.map` | Linker map (used by `mem_report.py`) |
 
-The display suffix is `_D` for Display Pack, `_D2` for Display Pack 2 and nothing without a display; test images built with `PICOOS_SCAN_RACE_INJECT` add `_INJ`.  For example, a `pico` + Display Pack build at v0.3.9 produces `picoos_D-v0.3.9.uf2`, and a `picow` build without a display produces `picowos-v0.3.9.uf2`.  Use a separate build directory per board, as the `build` script does: the board is stored in the CMake cache when the directory is first configured.
+The display suffix is `_D` for Display Pack, `_D2` for Display Pack 2 and nothing without a display; test images built with `PICOOS_SCAN_RACE_INJECT` add `_INJ`.  For example, a `pico` + Display Pack build at v0.7.4 produces `picoos_D-v0.7.4.uf2`, and a `picow` build without a display produces `picowos-v0.7.4.uf2`.  Use a separate build directory per board, as the `build` script does: the board is stored in the CMake cache when the directory is first configured.
 
 ### Build options (optional)
 
@@ -294,7 +294,7 @@ Never run `rm -rf build` in the repository root — `build` is the build script.
 
 ## 6. Run the host-native test suites
 
-The kernel subsystems ship with unit tests that run on your development machine — no Pico hardware, no cross-compiler, and no Pico SDK needed.  The tests compile `mem.c`, `sync.c`, `fs.c`, and `vfs.c` directly against the host `gcc` toolchain, using lightweight stubs for hardware and scheduler dependencies.
+The kernel subsystems ship with unit tests that run on your development machine — no Pico hardware, no cross-compiler, and no Pico SDK needed.  The tests compile `mem.c`, `sync.c`, `task.c`, `bluetooth.c`, `fs.c`, `vfs.c`, `scanbuf.c` and `dhcpd.c` directly with the host `gcc` toolchain, using lightweight stubs for hardware and scheduler dependencies, and test the Python tools as well.
 
 ### Prerequisites
 
@@ -308,21 +308,33 @@ From the project root:
 ./build tests
 ```
 
-This configures `builds/tests/` if necessary, compiles all four test binaries, and runs them via CTest.  A passing run looks like:
+This configures `builds/tests/` if necessary, compiles the eight test programs, and runs them via CTest, with `test_task` a second time as `task_24` and the Python tests as `tools` (left out if pyserial is not installed).  A passing run looks like:
 
 ```
 --- tests ---
 Test project /home/user/picoOS/builds/tests
-    Start 1: mem
-1/4 Test #1: mem ..............................   Passed    0.03 sec
-    Start 2: sync
-2/4 Test #2: sync .............................   Passed    0.10 sec
-    Start 3: fs
-3/4 Test #3: fs ...............................   Passed    0.00 sec
-    Start 4: vfs
-4/4 Test #4: vfs ..............................   Passed    0.00 sec
+      Start  1: mem
+ 1/10 Test  #1: mem ..............................   Passed    0.03 sec
+      Start  2: sync
+ 2/10 Test  #2: sync .............................   Passed    0.10 sec
+      Start  3: task
+ 3/10 Test  #3: task .............................   Passed    0.18 sec
+      Start  4: task_24
+ 4/10 Test  #4: task_24 ..........................   Passed    0.08 sec
+      Start  5: bt
+ 5/10 Test  #5: bt ...............................   Passed    0.01 sec
+      Start  6: fs
+ 6/10 Test  #6: fs ...............................   Passed    0.00 sec
+      Start  7: vfs
+ 7/10 Test  #7: vfs ..............................   Passed    0.00 sec
+      Start  8: scanbuf
+ 8/10 Test  #8: scanbuf ..........................   Passed    0.00 sec
+      Start  9: dhcpd
+ 9/10 Test  #9: dhcpd ............................   Passed    0.20 sec
+      Start 10: tools
+10/10 Test #10: tools ............................   Passed    0.84 sec
 
-100% tests passed, 0 tests failed out of 4
+100% tests passed, 0 tests failed out of 10
 ```
 
 ### What is tested
@@ -334,7 +346,10 @@ Test project /home/user/picoOS/builds/tests
 | `test_task` | `src/kernel/task.c` | 8 | TID numbering and wrap, lookup by slot, stale TIDs, full thread table; run again with 24 slots as `test_task_24` |
 | `test_bt` | `src/kernel/bluetooth.c` | 8 | One-shot scan: names of Classic devices, when the scan ends, a scan right after one that was cut short |
 | `test_fs` | `src/kernel/fs.c` | 24 | Format, CRUD, limits, name boundary and over-long names, truncate, table conversion, stale fds, readers during a write, append, persistence, corruption |
-| `test_vfs` | `src/kernel/vfs.c` | 10 | Device/file routing, FD exhaustion, double-close, mount table limits |
+| `test_vfs` | `src/kernel/vfs.c` | 14 | Device/file routing, FD exhaustion, double-close, mount table limits, closing the fds of a dead process |
+| `test_scanbuf` | `src/kernel/scanbuf.c` | 5 | The WiFi/BT triple buffer: roles, hand-over, dropped windows, the three lists always distinct |
+| `test_dhcpd` | `src/kernel/dhcpd.c` | 6 | The access point's DHCP server: leases, reuse when full, declined addresses, damaged packets (with the address sanitizer) |
+| `tools` | `tools/*.py` | 15 | `console.py`, `mem_report.py` and `mkimage.py`, without a board |
 
 See **[docs/testing.md](testing.md)** for a full description of each test case and instructions for adding new ones.
 
@@ -356,8 +371,8 @@ See **[docs/testing.md](testing.md)** for a full description of each test case a
 4. Copy the `.uf2` file to the drive (substitute the actual filename for your board):
 
 ```bash
-cp builds/pico/src/picoos_D-v0.3.9.uf2 /media/$USER/RPI-RP2/
-# macOS: cp builds/pico/src/picoos_D-v0.3.9.uf2 /Volumes/RPI-RP2/
+cp builds/pico/src/picoos_D-v0.7.4.uf2 /media/$USER/RPI-RP2/
+# macOS: cp builds/pico/src/picoos_D-v0.7.4.uf2 /Volumes/RPI-RP2/
 ```
 
 5. The Pico unmounts and reboots into picoOS automatically.
@@ -369,7 +384,7 @@ Use the picotool built in [Install a matching picotool](#install-a-matching-pico
 With the Pico in BOOTSEL mode:
 
 ```bash
-picotool load builds/pico/src/picoos_D-v0.3.9.uf2 --force
+picotool load builds/pico/src/picoos_D-v0.7.4.uf2 --force
 picotool reboot
 ```
 
@@ -438,7 +453,7 @@ After flashing, the console should show something like:
 
 ```
 =======================================================
-picoOS  v0.3.9
+picoOS  v0.7.4
 
   Platform : RP2040, dual ARM Cortex-M0+ (133 MHz max)
   Options  : DISPLAY_PACK
@@ -505,7 +520,7 @@ openocd -f interface/cmsis-dap.cfg -f target/rp2350.cfg
 In another terminal, launch GDB (substitute the actual ELF name for your board):
 
 ```bash
-arm-none-eabi-gdb builds/pico/src/picoos_D-v0.3.9.elf
+arm-none-eabi-gdb builds/pico/src/picoos_D-v0.7.4.elf
 (gdb) target remote :3333
 (gdb) monitor reset init
 (gdb) continue
@@ -526,6 +541,5 @@ arm-none-eabi-gdb builds/pico/src/picoos_D-v0.3.9.elf
 | `picotool` finds the device but gets a permission error | No udev rule for the Pico | Install `60-picotool.rules` — see [Install a matching picotool](#install-a-matching-picotool) |
 | `cmake` stops with *Incompatible picotool installation found* | A distro picotool of the wrong version is installed and `PICOTOOL_FETCH_FROM_GIT_PATH` is not set | Build the matching picotool and export `PICOTOOL_FETCH_FROM_GIT_PATH` — see [Install a matching picotool](#install-a-matching-picotool) |
 | `bash: /usr/bin/picotool: No such file or directory` after removing the distro package | bash cached the old location | `hash -r`, or open a new terminal |
-| No USB input on pico2_w | Stale build without M33 FPU fix | Ensure you are on the current branch and rebuild |
 | `cmake -B build` fails, or `build` vanished | `build` is the build script, not a directory | Use another directory name (`builds/pico`) or `./build`; restore the script with `git checkout build` |
 | AUTORUN app does not start | The name does not match `app_table[]`, or an earlier `AUTORUN=` line is used | See [application.md](application.md#launching-an-app-automatically) |

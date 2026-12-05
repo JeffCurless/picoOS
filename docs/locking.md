@@ -1,6 +1,6 @@
 # picoOS Locking Mechanisms
 
-As of 0.6.9 (2026-12-04)
+As of 0.7.4 (2026-12-05)
 
 ## Overview
 
@@ -64,7 +64,7 @@ Lock order: a primitive's lock first, then `sched_lock`, then `heap_lock`. No pa
 
 All four blocking primitives follow the same pattern: the spinlock guards a few words of state for a few dozen cycles, and a thread that must wait is parked on a FIFO waiter list instead of spinning. The waiter list is threaded through `tcb_t.wait_next`.
 
-The wait path, shared by `kmutex_lock`, `ksemaphore_wait`, `event_flags_wait`, `mqueue_send` and `mqueue_recv`:
+The wait path, shared by `kmutex_lock`, `ksemaphore_wait`, `event_flags_wait`, `mqueue_send` and `mqueue_recv`. Each primitive has its loop once, in `mutex_lock_at()`, `semaphore_wait_at()`, `event_flags_wait_at()`, `mqueue_send_at()` and `mqueue_recv_at()`; the plain calls and the `PICOOS_LOCK_DEBUG` `_dbg` variants both run it (since 0.7.4):
 
 1. `spinlock_irq_acquire(&obj->spin)`: IRQs off, lock held.
 2. Test the condition (owner free, count > 0, flags match, queue not full/empty). If it holds, update state, release, return.
@@ -79,11 +79,9 @@ The wake path (`kmutex_unlock`, `ksemaphore_signal`, `event_flags_set`, the othe
 | Primitive | State under the lock | Waiter lists | Notes |
 | --- | --- | --- | --- |
 | `kmutex_t` | `owner_tid`, `count` | 1 | Non-recursive; only the owner can unlock (`kmutex_unlock()` returns false for others); no priority inheritance; a woken waiter can lose the race to a new caller |
-| `ksemaphore_t` | `count` | 1 | Count never goes negative here, despite the header comment saying it does |
+| `ksemaphore_t` | `count` | 1 | Count never goes negative |
 | `event_flags_t` | `flags` | 1; what each waiter waits for is in its TCB (`wait_mask`, `wait_for_all`) | `event_flags_set` wakes every satisfied waiter |
 | `mqueue_t` | ring of 16 × 64 B, `head`, `tail`, `count` | 2 (senders, receivers) | `memcpy` of up to 64 B runs with IRQs off; `try_` variants never block |
-
-CLAUDE.md lists pipes and ring buffers under sync, but there is no pipe type in `sync.h` today.
 
 ## How the sharing came about
 
@@ -185,7 +183,7 @@ The most serious finding was an SMP race in the block/wake path (fixed 2026-10-0
 
 Suggested order of work:
 
-- [x] Fix finding 1 (2026-10-05); a stress test (two cores, one mutex, many lock/unlock cycles, `PICOOS_LOCK_DEBUG` on) is still worth running on hardware
+- [x] Fix finding 1 (2026-10-05). The whole hardware suite has run on `PICOOS_LOCK_DEBUG` builds of both chips (0.7.4) without tripping the detector, and `run hwtest deadlock` checks that it does trip. A test that hammers one mutex from both cores is still worth writing
 - [x] Make `spinlock_init()` fall back instead of panicking (finding 4)
 - [x] A spinlock with its word inside the object, for applications: `spinlock_t` itself
 - [x] Fix the ignored `event_waiter_alloc()` result (finding 2)

@@ -1,6 +1,6 @@
 # Testing Guide
 
-picoOS ships four host-native test suites that compile kernel source files directly against the host toolchain — no Pico hardware, no Pico SDK, and no cross-compiler needed.  Every suite is registered with CTest so the whole collection runs in one command.
+picoOS ships eight host-native C test suites that compile kernel source files directly against the host toolchain, plus a test of the Python tools — no Pico hardware, no Pico SDK, and no cross-compiler needed.  Every suite is registered with CTest so the whole collection runs in one command.
 
 ---
 
@@ -12,7 +12,7 @@ picoOS ships four host-native test suites that compile kernel source files direc
 ./build tests
 ```
 
-This configures `builds/tests/` with CMake (if not already done), compiles all four test binaries, and runs them via CTest.
+This configures `builds/tests/` with CMake (if not already done), compiles the eight test programs, and runs them via CTest: ten entries in all, since `test_task` runs twice (as `task` and `task_24`) and the Python tools are one more (`tools`).
 
 ### Manual path (from the `tests/` directory)
 
@@ -39,7 +39,7 @@ is not installed.
 
 ## How host compilation works
 
-The kernel modules under test (`mem.c`, `sync.c`, `task.c`, `bluetooth.c`, `fs.c`, `vfs.c`) are compiled directly by the host `gcc` toolchain.  Hardware dependencies are handled in two ways:
+The kernel modules under test (`mem.c`, `sync.c`, `task.c`, `bluetooth.c`, `fs.c`, `vfs.c`, `scanbuf.c`, `dhcpd.c`) are compiled directly by the host `gcc` toolchain.  Hardware dependencies are handled in two ways:
 
 | Dependency | How it is satisfied |
 |---|---|
@@ -116,7 +116,7 @@ The mock also provides `lock_deadlock_panic()`, which instead of halting capture
 | `mutex_relock_after_unlock` | Lock → unlock → lock again sets `owner_tid` again |
 | `mutex_trylock` | Takes a free mutex, refuses a held one without waiting, and counts in `mutex_depth` like a lock |
 | `mutex_depth_and_kill_point` | `mutex_depth` counts held mutexes (1, 2, 1, 0); only the last unlock reaches `sched_kill_point()` |
-| `mutex_unlock_by_non_owner_keeps_depth` | An unlock by a thread that is not the owner leaves its `mutex_depth` alone and is no kill point |
+| `mutex_unlock_by_non_owner_is_refused` | `kmutex_unlock()` by a thread that is not the owner returns false: the mutex stays locked, no waiter is woken, the caller's `mutex_depth` is untouched and it is no kill point. Unlocking a free mutex is refused too (#20) |
 
 #### Semaphore (5 tests)
 
@@ -128,7 +128,7 @@ The mock also provides `lock_deadlock_panic()`, which instead of halting capture
 | `semaphore_signal_then_wait_restores_count` | `signal` then `wait` returns count to its starting value |
 | `semaphore_multi_signal_multi_wait` | N signals followed by N waits returns count to 0 |
 
-#### Event flags (8 tests)
+#### Event flags (9 tests)
 
 | Test | What it verifies |
 |---|---|
@@ -140,6 +140,7 @@ The mock also provides `lock_deadlock_panic()`, which instead of halting capture
 | `event_flags_wait_any_condition_already_met` | `wait(any)` returns immediately when at least one mask bit is set |
 | `event_flags_wait_all_condition_already_met` | `wait(all)` returns immediately when every mask bit is set |
 | `event_flags_wait_any_partial_match_satisfied` | `wait(any)` with one of three mask bits set returns immediately |
+| `event_flags_set_wakes_only_waiters_whose_condition_is_met` | Four waiters with different masks and any/all; each `set` wakes exactly those whose own condition (`wait_mask`, `wait_for_all` in the TCB) now holds (#13) |
 
 #### Message queue (8 tests)
 
@@ -153,6 +154,11 @@ The mock also provides `lock_deadlock_panic()`, which instead of halting capture
 | `mqueue_drain_to_empty` | Fill then drain; count returns to 0 |
 | `mqueue_message_content_integrity` | All `MQ_MAX_MSG` unique payloads match exactly on receive |
 | `mqueue_interleaved_send_recv` | Alternating sends and receives preserve order and empty the queue |
+
+#### Killing a waiter (4 tests)
+
+| Test | What it verifies |
+|---|---|
 | `kill_unlinks_blocked_semaphore_waiter` | `sync_kill()` on a thread blocked on a semaphore returns `KILL_FREE`, unlinks it and clears its `wait_list`/`wait_lock`/`wait_next` (#5) |
 | `kill_unlinks_blocked_event_flags_waiter` | The same for an event-flags waiter (#5) |
 | `kill_with_a_stale_tid_leaves_the_new_thread_alone` | `sync_kill()` with a TID that the TCB no longer holds returns `KILL_GONE`; the thread there stays blocked and listed (#27) |
@@ -294,6 +300,47 @@ The fake radio accepts one name request at a time, like the real one. The tests 
 
 ---
 
+### 7 — `test_scanbuf` (5 tests) — the scan triple buffer
+
+**Source**: `tests/scanbuf/test_scanbuf.c`  
+**Module under test**: `src/kernel/scanbuf.c` (no mocks: it only rotates three indexes)
+
+| Test | What it verifies |
+|---|---|
+| `init_roles` | After init, fill, ready and held are three different lists and nothing is ready |
+| `take_with_nothing_ready` | A take before any publish hands over nothing |
+| `publish_then_take_hands_over_filled_list` | The list filled before a publish is the one the next take hands to the reader |
+| `slow_consumer_counts_dropped_windows` | Publishing over a window nobody took counts it in `dropped` |
+| `roles_stay_distinct_over_random_sequence` | Over a long random mix of publishes and takes, fill, ready and held never name the same list |
+
+---
+
+### 8 — `test_dhcpd` (6 tests) — the access point's DHCP server
+
+**Source**: `tests/dhcpd/test_dhcpd.c`  
+**Module under test**: `src/kernel/dhcpd.c`, the packet half of the server (no lwIP, locks or clock, so no mocks). Built with the address and undefined-behaviour sanitizers.
+
+The test builds DHCP packets for made-up computers and passes the list of computers that have joined, as `wifi_ap.c` does.
+
+| Test | What it verifies |
+|---|---|
+| `a_computer_joins` | DISCOVER/OFFER/REQUEST/ACK gives .10, with server id, mask and lease time but no gateway or DNS; each computer keeps its own address |
+| `a_remembered_address` | A REQUEST for a free address is granted; one that is taken, on another network, the server's own or outside the range is refused; a request for another server is ignored |
+| `more_computers_than_addresses` | No address for a ninth computer while all 8 are joined; the lease of the computer that left and has been quiet longest is reused first; a released one is reused (#52) |
+| `who_joined_is_not_known` | Before the list of joined computers is known, no lease is taken from another computer, but a computer still gets its own |
+| `a_declined_address` | A declined address is offered again only when it is the last one left, and nobody can request it (#52) |
+| `damaged_packets` | 200 000 cut or garbled packets, with and without a joined list, never read outside the packet |
+
+---
+
+### 9 — `tools` — the Python tools
+
+**Source**: `tests/tools/test_tools.py` (Python `unittest`, 15 tests). Run by `./build tests` when pyserial is installed.
+
+It tests what needs no board: `console.py` (finding the port, TCP keepalive for `--host`, sending keys, logging, uploads, a board lost mid-session), `mkimage.py` (output names) and `mem_report.py` (sizes, the end of flash, refusing a file that is not a map, finding the newest map).
+
+---
+
 ## Test file layout
 
 ```
@@ -311,6 +358,12 @@ tests/
 │   └── test_task.c         TID and thread table tests
 ├── bt/
 │   └── test_bt.c           Bluetooth name tests, with a fake BTstack
+├── scanbuf/
+│   └── test_scanbuf.c      Scan triple-buffer tests
+├── dhcpd/
+│   └── test_dhcpd.c        DHCP server tests
+├── tools/
+│   └── test_tools.py       Tests of the Python tools (unittest)
 ├── fs/
 │   ├── mock_flash.h        RAM-backed flash interface
 │   ├── mock_flash.c        malloc buffer + flash_range_erase/program implementations
