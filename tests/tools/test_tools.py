@@ -10,6 +10,7 @@ import importlib.util
 import io
 import os
 import pty
+import socket
 import subprocess
 import sys
 import tempfile
@@ -100,6 +101,26 @@ class Terminal(unittest.TestCase):
                 # pylint: disable-next=protected-access
                 self.assertIsNone(console._wait_for_connection(None, 115200, fd))
             os.close(fd)
+
+
+class TcpKeepaliveTest(unittest.TestCase):
+    """#53: console.py --host must notice a board that was reset or switched off."""
+
+    def test_keepalive_is_on(self) -> None:
+        with socket.create_server(("127.0.0.1", 0)) as server, \
+             mock.patch.object(console, "NETCON_PORT", server.getsockname()[1]):
+            port = console.TcpSerial(console.TCP_PREFIX + "127.0.0.1")
+            try:
+                # pylint: disable-next=protected-access
+                sock = port._sock
+                self.assertEqual(sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE), 1)
+                if hasattr(socket, "TCP_KEEPIDLE"):
+                    self.assertEqual(sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE),
+                                     console.KEEPALIVE_IDLE_S)
+                    self.assertEqual(sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT),
+                                     console.KEEPALIVE_COUNT)
+            finally:
+                port.close()
 
 
 class FakePort(console.TcpSerial):

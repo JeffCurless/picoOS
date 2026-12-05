@@ -191,6 +191,28 @@ int  wifi_ap_start(const char *ssid, const char *password, uint8_t channel);
 void wifi_ap_stop(void);
 bool wifi_ap_is_up(void);
 int  wifi_ap_clients(void);   /* computers joined now */
+void wifi_ap_poll(void);      /* the wifi-poll thread only: who has joined */
+
+/* The DHCP server's leases, for `wifi ap leases`.  ip_last is the last byte of
+ * the address.  age counts the DHCP requests the server has handled since this
+ * lease's last one (0 = the newest); the server keeps no clock.  joined is
+ * WIFI_LEASE_JOINED if the radio lists the MAC address on the network now,
+ * WIFI_LEASE_LEFT if not, WIFI_LEASE_UNKNOWN before the first list (about 1 s
+ * after wifi_ap_start()). */
+#define WIFI_AP_LEASES  8
+enum { WIFI_LEASE_UNKNOWN, WIFI_LEASE_JOINED, WIFI_LEASE_LEFT };
+typedef struct {
+    uint8_t  ip_last;
+    bool     used;        /* false: free; the fields below mean nothing */
+    bool     declined;    /* something else answers on it; no MAC */
+    uint8_t  mac[6];
+    uint8_t  joined;      /* WIFI_LEASE_* */
+    uint32_t age;
+} wifi_ap_lease_t;
+
+/* Copy the leases out.  Returns how many (WIFI_AP_LEASES), 0 if the access
+ * point is off. */
+int  wifi_ap_get_leases(wifi_ap_lease_t out[WIFI_AP_LEASES]);
 #endif /* PICOOS_WIFI_AP_ENABLE */
 
 /* --- Multicast UDP -------------------------------------------------------

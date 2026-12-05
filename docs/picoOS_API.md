@@ -910,6 +910,7 @@ wifi watch [n]                   — continuous scan: print n windows (default 5
 wifi connect <ssid> [password]   — connect to an AP
 wifi disconnect                  — drop the current connection
 wifi ap [<ssid> <password> [ch]] — the board's own network and the shell on it (below)
+wifi ap leases                   — the DHCP server's table: address, MAC, age, joined/left
 wifi ap off                      — stop both
 ```
 
@@ -1016,6 +1017,10 @@ WiFi boards except Pico W + Display Pack 2.  Code that must build without it tes
 computers join directly, with no router.  The board is at `WIFI_AP_IP_STR`
 (192.168.77.1) and gives out addresses with a small DHCP server (`kernel/dhcpd.c`).  It
 sends no gateway or DNS server, so a computer that is also wired keeps its internet.
+There are 8 addresses (.10 to .17).  When all are taken, a new computer gets the one of a
+computer that has left the network, never of one still joined; if every holder is still
+there, it gets none.  An address a computer declines, because something else answers on it,
+is set aside and offered again only when no other is left.
 
 | Function | Returns |
 |----------|---------|
@@ -1023,6 +1028,7 @@ sends no gateway or DNS server, so a computer that is also wired keeps its inter
 | `wifi_ap_stop()` | — (safe when not running) |
 | `wifi_ap_is_up()` | `true` while it is on |
 | `wifi_ap_clients()` | Number of computers joined |
+| `wifi_ap_get_leases(out[WIFI_AP_LEASES])` | Copies the DHCP server's 8 leases into `wifi_ap_lease_t`s (`ip_last`, `used`, `declined`, `mac`, `joined`: `WIFI_LEASE_JOINED`/`_LEFT`/`_UNKNOWN`, `age` in DHCP requests since its last one). Returns 8, or 0 if the access point is off |
 
 Starting it while it is up replaces the network and drops whoever had joined. The radio
 has one channel, so using `wifi_connect()` at the same time can move or disturb it.
@@ -1032,18 +1038,26 @@ that network, and `netcon_stop()` ends it.  It is a second console beside USB: o
 to both, and both can type.  There is no log-in, so the network's password is the only
 protection.  One computer can connect at a time.  Printing never waits for the network: if
 the 4 KB buffer fills, output is dropped and `[some output was lost]` is sent.  A computer
-that vanishes is dropped after about 15 s.  The first `netcon_start()` takes 8 KB of
-kernel heap for its buffers, plus a thread's stack, and keeps them.
+that vanishes is dropped after about 15 s.  When a connection starts or ends, the shell
+drops a line it was reading (from USB too, and in `fs write`, which ends there and keeps
+the lines so far), and a new computer never receives input the one before it sent and the
+shell had not read.  `netcon_session()` gives a number that changes at each such moment.
+The first `netcon_start()` takes 8 KB of kernel heap for its buffers, plus a thread's
+stack, and keeps them.
 
 | Function | Returns |
 |----------|---------|
 | `netcon_start()` | `0`, `WIFI_ERR_ARG` (the network is not up), `WIFI_ERR_NOMEM` or `WIFI_ERR_BIND` |
 | `netcon_stop()` | — Call it before `wifi_ap_stop()` |
 | `netcon_connected()` | `true` while a computer is connected |
+| `netcon_session()` | A number that changes each time a connection starts or ends |
 
 From the shell, `wifi ap <ssid> <password> [channel]` starts both and `wifi ap off` stops
-them.  On the computer, join the network and run
-`python3 tools/console.py --host 192.168.77.1`.
+them.  `wifi ap leases` shows which computer has which address and whether the radio still
+lists it as joined.  On the computer, join the network and run
+`python3 tools/console.py --host 192.168.77.1`.  It probes an idle connection with TCP
+keepalive, so it notices a board that was reset or switched off within about 15 s and
+connects again.
 
 **Multicast UDP** — a socket-style wrapper so applications never call lwIP or the
 CYW43 driver directly.  The link must be up before `wifi_mcast_open()`.
@@ -1438,10 +1452,12 @@ its output is lost if another thread was preempted while printing.
 ### Reading a line
 
 ```c
-int shell_readline(char *buf, uint32_t size);   // characters read, without the NUL
+int shell_readline(char *buf, uint32_t size);   // characters read, without the NUL; or -1
 ```
 
-Echoes, handles backspace and returns when Enter is pressed.  Use it only inside a command
+Echoes, handles backspace and returns when Enter is pressed.  It returns -1, with `buf`
+empty, if a WiFi console connection starts or ends meanwhile: whoever was typing may be
+gone, and the next computer must not continue their line.  Use it only inside a command
 handler, where the shell itself is not reading.  An app on its own thread would compete with
 the shell for every character.
 

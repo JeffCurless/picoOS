@@ -28,6 +28,7 @@
 #ifndef KERNEL_DHCPD_H
 #define KERNEL_DHCPD_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -40,15 +41,23 @@ typedef struct {
     uint32_t clock;                /* counts requests: who was seen last */
     struct {
         uint8_t  mac[6];
+        bool     declined;         /* something else uses the address */
         uint32_t last_used;        /* 0 = free */
     } lease[DHCPD_LEASES];
 } dhcpd_t;
 
 void dhcpd_init(dhcpd_t *d, const uint8_t server_ip[4]);
 
-/* Handle one packet received on UDP port 67.  Returns the length of the reply
- * to broadcast to port 68, or 0 for no reply. */
+/* Handle one packet received on UDP port 67.  joined holds the MAC addresses
+ * (6 bytes each) of the n_joined computers on the network now: a lease is
+ * given to another computer only if its own is not one of them.  NULL if that
+ * is not known: then no lease is given to another computer.  Returns the
+ * length of the reply to broadcast to port 68, or 0 for no reply.
+ *
+ * An address a computer declines (something else answers on it) is set aside
+ * and offered again only when no other one is left. */
 size_t dhcpd_handle(dhcpd_t *d, const uint8_t *req, size_t len,
+                    const uint8_t *joined, size_t n_joined,
                     uint8_t reply[DHCPD_REPLY_SIZE]);
 
 #endif /* KERNEL_DHCPD_H */

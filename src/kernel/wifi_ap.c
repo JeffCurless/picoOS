@@ -41,6 +41,14 @@ static bool            s_up;
 static struct udp_pcb *s_dhcp_pcb;
 static dhcpd_t         s_dhcpd;
 
+/* Who has joined, as of the last wifi_ap_poll().  Asking the radio means an
+ * ioctl that waits for the chip, which must not happen inside its own packet
+ * processing, where dhcp_recv() runs. */
+static uint8_t         s_joined[AP_MAX_STATIONS * 6];
+static int             s_n_joined;
+static bool            s_joined_known;
+static uint32_t        s_joined_ms;
+
 /* Runs in the async context: a low-priority IRQ on core 0. */
 static void dhcp_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                       const ip_addr_t *src, u16_t port)
@@ -52,7 +60,8 @@ static void dhcp_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     u16_t len = pbuf_copy_partial(p, req, sizeof(req), 0);
     pbuf_free(p);
 
-    size_t n = dhcpd_handle(&s_dhcpd, req, len, reply);
+    size_t n = dhcpd_handle(&s_dhcpd, req, len, s_joined_known ? s_joined : NULL,
+                            (size_t)s_n_joined, reply);
     if (n == 0u) { return; }
     struct pbuf *q = pbuf_alloc(PBUF_TRANSPORT, (u16_t)n, PBUF_RAM);
     if (q == NULL) { return; }      /* the client asks again */
@@ -107,6 +116,7 @@ int wifi_ap_start(const char *ssid, const char *password, uint8_t channel)
     netif_set_default(&cyw43_state.netif[CYW43_ITF_STA]);
 
     dhcpd_init(&s_dhcpd, ip);
+    s_joined_known = false;         /* until the next wifi_ap_poll() */
     int rc = 0;
     s_dhcp_pcb = udp_new();
     if (s_dhcp_pcb == NULL) {
@@ -132,6 +142,53 @@ void wifi_ap_stop(void)
 bool wifi_ap_is_up(void)
 {
     return s_up;
+}
+
+void wifi_ap_poll(void)
+{
+    uint32_t now = to_ms_since_boot(get_absolute_time());
+    if (now - s_joined_ms < 1000u) { return; }
+    s_joined_ms = now;
+    wifi_lwip_begin();
+    if (s_up) {
+        s_n_joined = AP_MAX_STATIONS;
+        cyw43_wifi_ap_get_stas(&cyw43_state, &s_n_joined, s_joined);
+        s_joined_known = true;
+    }
+    wifi_lwip_end();
+}
+
+_Static_assert(WIFI_AP_LEASES == DHCPD_LEASES, "wifi.h and dhcpd.h disagree");
+
+int wifi_ap_get_leases(wifi_ap_lease_t out[WIFI_AP_LEASES])
+{
+    int n = 0;
+    wifi_lwip_begin();              /* dhcp_recv() cannot run meanwhile */
+    if (s_up) {
+        for (unsigned i = 0u; i < DHCPD_LEASES; i++) {
+            wifi_ap_lease_t *l = &out[i];
+            memset(l, 0, sizeof(*l));
+            l->ip_last  = (uint8_t)(DHCPD_FIRST_HOST + i);
+            l->used     = s_dhcpd.lease[i].last_used != 0u;
+            l->declined = l->used && s_dhcpd.lease[i].declined;
+            if (!l->used) { continue; }
+            l->age = s_dhcpd.clock - s_dhcpd.lease[i].last_used;
+            memcpy(l->mac, s_dhcpd.lease[i].mac, 6u);
+            if (!s_joined_known) {
+                l->joined = WIFI_LEASE_UNKNOWN;
+            } else {
+                l->joined = WIFI_LEASE_LEFT;
+                for (int j = 0; j < s_n_joined; j++) {
+                    if (memcmp(&s_joined[6 * j], l->mac, 6u) == 0) {
+                        l->joined = WIFI_LEASE_JOINED;
+                    }
+                }
+            }
+        }
+        n = (int)DHCPD_LEASES;
+    }
+    wifi_lwip_end();
+    return n;
 }
 
 int wifi_ap_clients(void)

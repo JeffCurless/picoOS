@@ -338,6 +338,9 @@ how to add tests.
 
 ## On-device tests (pico_w / pico2_w)
 
+The access point's DHCP server and the WiFi console are tested over the radio by hand:
+see [wifi-ap-testing.md](wifi-ap-testing.md).
+
 Some bugs only show up with real hardware: two cores and real radio interrupts.
 These tests are built-in apps that you run from the shell on a board with a CYW43 chip.
 

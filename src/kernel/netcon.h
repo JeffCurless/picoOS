@@ -21,7 +21,8 @@
  *
  * One computer at a time.  Another one is told so and turned away.  The same
  * one connecting again replaces its old connection.  A computer that vanishes is
- * dropped after about 15 s.
+ * dropped after about 15 s.  Nothing one computer left unfinished reaches the
+ * next one: see netcon_session().
  *
  * Printing never waits for the network.  If it cannot keep up, output is
  * dropped and NETCON_LOST is sent on a line of its own.
@@ -46,5 +47,11 @@ void netcon_stop(void);
 
 /* True while a computer is connected. */
 bool netcon_connected(void);
+
+/* Changes each time a computer connects or its connection ends.  The shell
+ * drops a line it was reading when this changes, so a line one computer left
+ * unfinished is never joined to the next one's input.  Input a computer sent
+ * that was not read before the next one connected is dropped too. */
+uint32_t netcon_session(void);
 
 #endif /* KERNEL_NETCON_H */
