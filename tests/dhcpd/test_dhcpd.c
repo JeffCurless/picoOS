@@ -14,6 +14,7 @@
 
 /* test_dhcpd.c — DHCP requests in, replies out.  No network needed. */
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,30 @@ static const uint8_t SERVER[4] = { 192, 168, 77, 1 };
 enum { DISCOVER = 1, OFFER, REQUEST, DECLINE, ACK, NAK, RELEASE, INFORM };
 
 static uint8_t reply[DHCPD_REPLY_SIZE];
+
+/* The computers on the network now: the last byte of each one's MAC address. */
+static uint8_t joined[DHCPD_LEASES + 2][6];
+static size_t  n_joined;
+static bool    joined_known = true;
+
+static void here(uint8_t who)
+{
+    memset(joined[n_joined], 0, 6);
+    joined[n_joined][0] = 2;
+    joined[n_joined][5] = who;
+    n_joined++;
+}
+
+static void gone(uint8_t who)
+{
+    for (size_t i = 0; i < n_joined; i++) {
+        if (joined[i][5] == who) {
+            memmove(joined[i], joined[i + 1], (n_joined - i - 1) * 6);
+            n_joined--;
+            return;
+        }
+    }
+}
 
 static size_t build(uint8_t *p, int type, uint8_t who, const uint8_t *want, const uint8_t *server)
 {
@@ -58,7 +83,8 @@ static int ask(dhcpd_t *d, int type, uint8_t who, const uint8_t *want, const uin
 {
     uint8_t req[576];
     size_t len = build(req, type, who, want, server);
-    if (dhcpd_handle(d, req, len, reply) == 0) { return 0; }
+    const uint8_t *j = joined_known ? &joined[0][0] : NULL;
+    if (dhcpd_handle(d, req, len, j, n_joined, reply) == 0) { return 0; }
     const uint8_t *t = opt(53);
     return t ? *t : -1;
 }
@@ -66,6 +92,8 @@ static int ask(dhcpd_t *d, int type, uint8_t who, const uint8_t *want, const uin
 static int join(dhcpd_t *d, uint8_t who)   /* last byte of the address it gets */
 {
     uint8_t ip[4];
+    gone(who);
+    here(who);                                 /* it has joined the WiFi network */
     if (ask(d, DISCOVER, who, NULL, NULL) != OFFER) { return -1; }
     memcpy(ip, &reply[16], 4);
     if (ask(d, REQUEST, who, ip, SERVER) != ACK || memcmp(ip, &reply[16], 4) != 0) { return -1; }
@@ -109,12 +137,52 @@ static void test_full(void)
     BEGIN_TEST(more_computers_than_addresses);
     dhcpd_t d;
     dhcpd_init(&d, SERVER);
+    n_joined = 0;
     for (uint8_t i = 0; i < DHCPD_LEASES; i++) { CHECK(join(&d, (uint8_t)(i + 1)) == 10 + i, "fill"); }
     CHECK(join(&d, 1) == 10, "still has it");
-    CHECK(join(&d, 100) == 11, "takes the quietest one");
+    CHECK(join(&d, 100) == -1, "all still here: no address for a ninth (#52)");
+    gone(100);
+    gone(3);
+    gone(6);
+    CHECK(join(&d, 100) == 12, "takes the quietest one that has left");
+    CHECK(join(&d, 101) == 15, "then the next one");
+    CHECK(join(&d, 102) == -1, "none left");
+    gone(102);
     CHECK(ask(&d, RELEASE, 5, NULL, SERVER) == 0, "no reply to a release");
-    CHECK(join(&d, 101) == 14, "reuses a released one");
+    CHECK(join(&d, 102) == 14, "reuses a released one");
     CHECK(ask(&d, INFORM, 9, NULL, NULL) == ACK && reply[19] == 0, "inform");
+    END_TEST();
+}
+
+static void test_unknown(void)
+{
+    BEGIN_TEST(who_joined_is_not_known);
+    dhcpd_t d;
+    dhcpd_init(&d, SERVER);
+    n_joined = 0;
+    for (uint8_t i = 0; i < DHCPD_LEASES; i++) { CHECK(join(&d, (uint8_t)(i + 1)) == 10 + i, "fill"); }
+    n_joined = 0;
+    joined_known = false;
+    CHECK(ask(&d, DISCOVER, 100, NULL, NULL) == 0, "nobody's address is taken");
+    CHECK(ask(&d, DISCOVER, 1, NULL, NULL) == OFFER && reply[19] == 10, "its own still is offered");
+    joined_known = true;
+    END_TEST();
+}
+
+static void test_declined(void)
+{
+    BEGIN_TEST(a_declined_address);
+    dhcpd_t d;
+    dhcpd_init(&d, SERVER);
+    n_joined = 0;
+    const uint8_t first[4] = { 192, 168, 77, 10 };
+    CHECK(join(&d, 1) == 10, "gets .10");
+    CHECK(ask(&d, DECLINE, 1, first, SERVER) == 0, "no reply to a decline");
+    CHECK(join(&d, 1) == 11, "is not offered .10 again (#52)");
+    CHECK(ask(&d, REQUEST, 2, first, NULL) == NAK, "nobody may ask for it");
+    for (uint8_t i = 2; i < DHCPD_LEASES; i++) { CHECK(join(&d, i) == 10 + i, "fill the rest"); }
+    CHECK(join(&d, 50) == 10, "the last one left: offered after all");
+    CHECK(join(&d, 51) == -1, "then none");
     END_TEST();
 }
 
@@ -138,7 +206,7 @@ static void test_damaged(void)
                                                   : (size_t)rand() % cut;
             p[at] = (uint8_t)rand();
         }
-        size_t r = dhcpd_handle(&d, p, cut, reply);
+        size_t r = dhcpd_handle(&d, p, cut, (n & 1) ? &joined[0][0] : NULL, n_joined, reply);
         if (r != 0 && r != DHCPD_REPLY_SIZE) { CHECK(false, "reply size"); }
         free(p);
     }
@@ -151,6 +219,8 @@ int main(void)
     test_join();
     test_remembered();
     test_full();
+    test_unknown();
+    test_declined();
     test_damaged();
     SUMMARY();
 }

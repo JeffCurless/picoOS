@@ -35,8 +35,10 @@
 #ifdef PICOOS_WIFI_AP_ENABLE
 #  include "../kernel/netcon.h"
 #  define NETCON_CONNECTED()  netcon_connected()
+#  define NETCON_SESSION()    netcon_session()
 #else
 #  define NETCON_CONNECTED()  false
+#  define NETCON_SESSION()    0u
 #endif
 #include "../kernel/dev.h"   /* dev_console_poll; DEV_DISPLAY, IOCTL_DISP_* */
 #ifdef PICOOS_DISPLAY_ENABLE
@@ -508,6 +510,12 @@ static int cmd_fs(int argc, char **argv)
             for (;;) {
                 shell_print("> ");
                 int n = shell_readline(line, sizeof(line));
+                if (n < 0) {
+                    /* A WiFi connection started or ended: whoever was
+                     * typing may be gone (#53).  Keep the lines so far. */
+                    shell_println("fs write: input ended (WiFi console connection changed)");
+                    break;
+                }
                 if (n == 1 && line[0] == '.') {
                     break;   /* sentinel: done */
                 }
@@ -1101,19 +1109,32 @@ static void shell_echo(int ch)
 }
 
 /* =========================================================================
- * shell_readline — read one line from the USB console.
+ * shell_readline — read one line from the console (USB and WiFi).
  *
- * Shares the same character-by-character approach as shell_run: non-blocking
- * shell_getchar() with a 1 ms sleep between polls so other threads
- * stay alive.  Handles backspace and echoes printable characters.
- * Returns the number of characters in the line (not the NUL terminator).
+ * Polls shell_getchar() with a 1 ms sleep between polls, so the shell thread
+ * leaves the ready queue while idle and lower-priority threads can run
+ * (getchar() would busy-poll and starve them).  Handles backspace and echoes
+ * printable characters; other control characters are ignored.
+ *
+ * Returns the number of characters in the line (not the NUL terminator), or
+ * -1 if a WiFi console connection started or ended meanwhile (#53).  The line
+ * is dropped then: what one computer left unfinished must not be joined to
+ * what the next one types.
  * ========================================================================= */
 int shell_readline(char *buf, uint32_t size)
 {
+    const uint32_t session = NETCON_SESSION();
     uint32_t len = 0u;
     for (;;) {
         int ch = PICO_ERROR_TIMEOUT;
         while (ch == PICO_ERROR_TIMEOUT) {
+            /* Before each character: the new computer's first one must not
+             * join the old line. */
+            if (NETCON_SESSION() != session) {
+                buf[0] = '\0';
+                shell_print("\r\n");
+                return -1;
+            }
             ch = shell_getchar();
             if (ch == PICO_ERROR_TIMEOUT) {
                 /* Explicitly service the USB stack so tud_cdc_available()
@@ -1146,7 +1167,6 @@ void shell_run(void)
 {
     char     line[SHELL_LINE_MAX];
     char    *argv[SHELL_ARGC_MAX];
-    uint32_t line_len = 0u;
 
     /* On RP2350 the USB background IRQ may not fire reliably, so
      * stdio_usb_connected() can return false immediately after the
@@ -1166,43 +1186,9 @@ void shell_run(void)
         /* Print prompt. */
         shell_print("pico> ");
 
-        /* Read a line character by character. */
-        line_len = 0u;
-        bool line_done = false;
-
-        while (!line_done) {
-            /* Non-blocking poll: sleep 1 ms between attempts so the shell
-             * thread is removed from the ready queue while idle, giving
-             * lower-priority threads (e.g. sensor, demo apps) a chance
-             * to run.  getchar() busy-polls and would starve them. */
-            int ch = PICO_ERROR_TIMEOUT;
-            while (ch == PICO_ERROR_TIMEOUT) {
-                ch = shell_getchar();
-                if (ch == PICO_ERROR_TIMEOUT) {
-                    dev_console_poll();
-                    sys_sleep(1);
-                }
-            }
-
-            if (ch == '\r' || ch == '\n') {
-                /* Enter pressed — process the line. */
-                shell_print("\r\n");
-                line[line_len] = '\0';
-                line_done = true;
-            } else if ((ch == '\b' || ch == 0x7F) && line_len > 0u) {
-                /* Backspace: erase last character on the terminal. */
-                line_len--;
-                shell_print("\b \b");
-            } else if (ch >= 0x20 && ch < 0x7F && line_len < SHELL_LINE_MAX - 1u) {
-                /* Printable character. */
-                line[line_len++] = (char)ch;
-                shell_echo(ch);
-            }
-            /* Ignore all other control characters. */
-        }
-
-        /* Skip empty lines. */
-        if (line_len == 0u) {
+        /* A line cut short by a WiFi connection that started or ended is
+         * dropped, and the prompt shown again: the new computer sees it. */
+        if (shell_readline(line, sizeof(line)) <= 0) {
             continue;
         }
 

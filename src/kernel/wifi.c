@@ -818,6 +818,9 @@ static void wifi_poll_thread(void *arg)
         wifi_lwip_end();
 
         cont_poll();
+#ifdef PICOOS_WIFI_AP_ENABLE
+        wifi_ap_poll();
+#endif
 #ifdef PICOOS_BT_ENABLE
         bt_scan_poll();
 #endif
@@ -838,6 +841,38 @@ static const char *state_str(wifi_state_t s)
         default:                    return "unknown";
     }
 }
+
+#ifdef PICOOS_WIFI_AP_ENABLE
+/* wifi ap leases: the DHCP server's table, to see who has which address. */
+static int print_leases(void)
+{
+    static const char *const joined[] = { "?", "joined", "left" };
+    static const uint8_t ip[4] = { WIFI_AP_IP };
+    wifi_ap_lease_t l[WIFI_AP_LEASES];
+    int n = wifi_ap_get_leases(l);
+    if (n == 0) {
+        shell_print("Access point off\r\n");
+        return -1;
+    }
+    shell_print("ADDRESS          MAC                  AGE  STATE\r\n");
+    for (int i = 0; i < n; i++) {
+        shell_print("%u.%u.%u.%-4u ", (unsigned)ip[0], (unsigned)ip[1], (unsigned)ip[2],
+                    (unsigned)l[i].ip_last);
+        if (!l[i].used) {
+            shell_print(" -                      -  free\r\n");
+        } else if (l[i].declined) {
+            shell_print(" -                  %5u  declined\r\n", (unsigned)l[i].age);
+        } else {
+            const uint8_t *m = l[i].mac;
+            shell_print(" %02x:%02x:%02x:%02x:%02x:%02x  %5u  %s\r\n",
+                        m[0], m[1], m[2], m[3], m[4], m[5], (unsigned)l[i].age,
+                        joined[l[i].joined]);
+        }
+    }
+    shell_print("AGE: DHCP requests since its last one.  ?: not known yet.\r\n");
+    return 0;
+}
+#endif
 
 static int cmd_wifi(int argc, char **argv)
 {
@@ -947,6 +982,9 @@ static int cmd_wifi(int argc, char **argv)
 
 #ifdef PICOOS_WIFI_AP_ENABLE
     if (strcmp(sub, "ap") == 0) {
+        if (argc == 3 && strcmp(argv[2], "leases") == 0) {
+            return print_leases();
+        }
         if (argc >= 3 && strcmp(argv[2], "off") == 0) {
             netcon_stop();
             wifi_ap_stop();
@@ -972,7 +1010,7 @@ static int cmd_wifi(int argc, char **argv)
     }
 
     shell_print("Usage: wifi [status|scan|watch [n]|connect <ssid> [pw]|disconnect|\r\n"
-                "             ap [<ssid> <password> [channel]|off]]\r\n");
+                "             ap [<ssid> <password> [channel]|leases|off]]\r\n");
 #else
     shell_print("Usage: wifi [status|scan|watch [n]|connect <ssid> [pw]|disconnect]\r\n");
 #endif

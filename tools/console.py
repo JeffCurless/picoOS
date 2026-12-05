@@ -114,6 +114,25 @@ NETCON_PORT = 7777
 TCP_PREFIX  = "tcp://"          # how --host is passed around as a "port"
 
 
+# Probe an idle connection as the board does (netcon.c), so a board that was
+# reset or switched off is noticed in about 15 s, not when something is typed.
+KEEPALIVE_IDLE_S     = 5
+KEEPALIVE_INTERVAL_S = 3
+KEEPALIVE_COUNT      = 3
+
+
+def keepalive(sock: socket.socket) -> None:
+    """Turn on TCP keepalive with the times above, where the system has them."""
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    # Linux names; macOS calls the first one TCP_KEEPALIVE.
+    idle = getattr(socket, "TCP_KEEPIDLE", getattr(socket, "TCP_KEEPALIVE", None))
+    for opt, value in ((idle, KEEPALIVE_IDLE_S),
+                       (getattr(socket, "TCP_KEEPINTVL", None), KEEPALIVE_INTERVAL_S),
+                       (getattr(socket, "TCP_KEEPCNT", None), KEEPALIVE_COUNT)):
+        if opt is not None:
+            sock.setsockopt(socket.IPPROTO_TCP, opt, value)
+
+
 class TcpSerial:
     """The parts of serial.Serial this program uses, over a TCP connection."""
 
@@ -127,6 +146,7 @@ class TcpSerial:
         except OSError as e:
             raise serial.SerialException(str(e)) from e
         self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        keepalive(self._sock)
 
     def _fill(self, timeout: float) -> None:
         try:

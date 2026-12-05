@@ -64,6 +64,15 @@ static spin_lock_t      *s_tx_lock;
 
 static volatile bool     s_connected;
 
+/* Changes when a connection starts or ends, so the shell can drop a line that
+ * a computer left unfinished (netcon_session()).  s_rx_start is where the
+ * newest connection's input starts in the receive ring: what an earlier one
+ * sent and the shell has not read yet is skipped.  Both written by the lwIP
+ * callbacks only. */
+static volatile uint32_t s_session;
+static volatile uint32_t s_rx_start;
+static uint32_t          s_read_session;  /* the reader's: when it last skipped */
+
 /* Guarded by the lwIP lock. */
 static struct tcp_pcb   *s_listen, *s_pcb;
 static uint32_t          s_owed;         /* received, window not reopened yet */
@@ -118,6 +127,16 @@ static void netcon_out(const char *buf, int len)
 static int netcon_in(char *buf, int len)
 {
     uint32_t tail = s_rx_tail;
+    uint32_t session = s_session;
+    if (session != s_read_session) {
+        __dmb();
+        s_read_session = session;
+        uint32_t start = s_rx_start;
+        if ((int32_t)(start - tail) > 0) {
+            tail = start;            /* left by a computer that has gone */
+            s_rx_tail = tail;
+        }
+    }
     uint32_t n    = s_rx_head - tail;
     if (n == 0u || len <= 0) { return PICO_ERROR_NO_DATA; }
     __dmb();
@@ -142,6 +161,7 @@ static stdio_driver_t s_driver = {
 
 static void forget(void)
 {
+    if (s_pcb != NULL) { s_session++; }
     s_connected = false;
     s_pcb       = NULL;
 }
@@ -184,7 +204,8 @@ static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
         return ERR_OK;
     }
     /* The window is smaller than the ring, so this fits unless the shell has not
-     * read what an earlier connection sent.  Then lwIP offers it again. */
+     * read what an earlier connection sent and has not skipped it yet either.
+     * Then lwIP offers it again. */
     uint32_t head = s_rx_head;
     if (p->tot_len > RING - (head - s_rx_tail)) { return ERR_MEM; }
     for (struct pbuf *q = p; q != NULL; q = q->next) {
@@ -224,7 +245,8 @@ static err_t on_accept(void *arg, struct tcp_pcb *pcb, err_t err)
     s_lost    = false;
     spin_unlock(s_tx_lock, irq);
     s_owed       = 0u;
-    s_acked_tail = s_rx_tail;
+    s_rx_start   = s_rx_head;       /* skip what the last one left unread */
+    s_acked_tail = s_rx_head;
     s_alive_ms   = now_ms();
 
     tcp_nagle_disable(pcb);
@@ -236,6 +258,8 @@ static err_t on_accept(void *arg, struct tcp_pcb *pcb, err_t err)
     tcp_sent(pcb, on_sent);
     tcp_err(pcb, on_error);
     s_pcb       = pcb;
+    __dmb();
+    s_session++;
     s_connected = true;
     return ERR_OK;
 }
@@ -280,9 +304,12 @@ static void netcon_thread(void *arg)
             wifi_lwip_begin();
             struct tcp_pcb *pcb = s_pcb;
             if (pcb != NULL) {
+                /* The reader may not have skipped yet: then tail is behind
+                 * this connection's start, and nothing is read. */
                 uint32_t tail = s_rx_tail;
-                uint32_t n    = tail - s_acked_tail;
-                s_acked_tail  = tail;
+                int32_t  read = (int32_t)(tail - s_acked_tail);
+                uint32_t n    = read > 0 ? (uint32_t)read : 0u;
+                if (read > 0) { s_acked_tail = tail; }
                 if (n > s_owed) { n = s_owed; }
                 if (n > 0u) {
                     s_owed -= n;
@@ -365,6 +392,11 @@ void netcon_stop(void)
 bool netcon_connected(void)
 {
     return s_connected;
+}
+
+uint32_t netcon_session(void)
+{
+    return s_session;
 }
 
 #endif /* PICOOS_WIFI_AP_ENABLE */

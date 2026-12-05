@@ -90,6 +90,10 @@ def test_access_point(ctx: Context) -> None:
             out = p.cmd(f"wifi ap picoOS-hwtest hwtest-pass {channel}", timeout=10.0)
             check("Access point on: 192.168.77.1" in out, f"starts on channel {channel}")
         check("netcon" in p.cmd("threads"), "the console thread runs")
+        out = p.cmd("wifi ap leases")
+        check(out.count(" free") == 8 and "192.168.77.10 " in out and "192.168.77.17 " in out,
+              f"wifi ap leases lists 8 free addresses: {out!r}")
     finally:
         p.cmd("wifi ap off", timeout=10.0)
     check("Access point off" in p.cmd("wifi ap"), "stops")
+    check("Access point off" in p.cmd("wifi ap leases"), "no leases when off")

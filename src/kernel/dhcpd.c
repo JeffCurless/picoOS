@@ -18,7 +18,6 @@
 
 #include "dhcpd.h"
 
-#include <stdbool.h>
 #include <string.h>
 
 /* Fixed part of a packet */
@@ -78,7 +77,8 @@ static const uint8_t *option(const uint8_t *req, size_t len, uint8_t code, uint8
 static int find_mac(const dhcpd_t *d, const uint8_t *mac)
 {
     for (unsigned i = 0u; i < DHCPD_LEASES; i++) {
-        if (d->lease[i].last_used != 0u && memcmp(d->lease[i].mac, mac, 6u) == 0) {
+        if (d->lease[i].last_used != 0u && !d->lease[i].declined &&
+            memcmp(d->lease[i].mac, mac, 6u) == 0) {
             return (int)i;
         }
     }
@@ -98,24 +98,49 @@ static int find_ip(const dhcpd_t *d, const uint8_t *ip)
 static void take(dhcpd_t *d, int i, const uint8_t *mac)
 {
     memcpy(d->lease[i].mac, mac, 6u);
+    d->lease[i].declined  = false;
     d->lease[i].last_used = ++d->clock;
 }
 
-/* The lease to offer: the one it has, else a free one, else the one that has
- * been quiet longest. */
-static int choose(const dhcpd_t *d, const uint8_t *mac)
+static bool is_joined(const uint8_t *mac, const uint8_t *joined, size_t n_joined)
+{
+    if (joined == NULL) {
+        return true;               /* not known: assume it is still here */
+    }
+    for (size_t i = 0u; i < n_joined; i++) {
+        if (memcmp(&joined[6u * i], mac, 6u) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The lease to offer, in this order: the one it has; a free one; the quietest
+ * one of a computer that has left; the quietest declined one.  -1 if every
+ * address belongs to a computer that is still here. */
+static int choose(const dhcpd_t *d, const uint8_t *mac,
+                  const uint8_t *joined, size_t n_joined)
 {
     int best = find_mac(d, mac);
     if (best >= 0) {
         return best;
     }
-    best = 0;
-    for (int i = 1; i < (int)DHCPD_LEASES; i++) {
-        if (d->lease[i].last_used < d->lease[best].last_used) {
+    int declined = -1;
+    for (int i = 0; i < (int)DHCPD_LEASES; i++) {
+        const uint32_t used = d->lease[i].last_used;
+        if (used == 0u) {
+            return i;
+        }
+        if (d->lease[i].declined) {
+            if (declined < 0 || used < d->lease[declined].last_used) {
+                declined = i;
+            }
+        } else if (!is_joined(d->lease[i].mac, joined, n_joined) &&
+                   (best < 0 || used < d->lease[best].last_used)) {
             best = i;
         }
     }
-    return best;
+    return best >= 0 ? best : declined;
 }
 
 static uint8_t *put(uint8_t *p, uint8_t code, const uint8_t *data, uint8_t size)
@@ -160,6 +185,7 @@ static size_t make_reply(const dhcpd_t *d, const uint8_t *req, uint8_t type,
 }
 
 size_t dhcpd_handle(dhcpd_t *d, const uint8_t *req, size_t len,
+                    const uint8_t *joined, size_t n_joined,
                     uint8_t reply[DHCPD_REPLY_SIZE])
 {
     if (len < OFS_OPTIONS || req[OFS_OP] != 1u || req[OFS_HTYPE] != 1u ||
@@ -177,7 +203,10 @@ size_t dhcpd_handle(dhcpd_t *d, const uint8_t *req, size_t len,
 
     switch (*type) {
     case DISCOVER: {
-        int i = choose(d, mac);
+        int i = choose(d, mac, joined, n_joined);
+        if (i < 0) {
+            return 0u;             /* no address left for it */
+        }
         take(d, i, mac);           /* keep it for the request that follows */
         return make_reply(d, req, OFFER, i, reply);
     }
@@ -199,6 +228,13 @@ size_t dhcpd_handle(dhcpd_t *d, const uint8_t *req, size_t len,
         return make_reply(d, req, ACK, i, reply);
     }
     case DECLINE:
+        /* Set the address aside, held by nobody, as if just given out. */
+        if (ours && have >= 0) {
+            memset(d->lease[have].mac, 0, 6u);
+            d->lease[have].declined  = true;
+            d->lease[have].last_used = ++d->clock;
+        }
+        return 0u;
     case RELEASE:
         if (ours && have >= 0) {
             d->lease[have].last_used = 0u;

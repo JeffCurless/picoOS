@@ -92,13 +92,15 @@ void shell_print(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void shell_println(const char *s);
 
 /*
- * shell_readline — read one line from the USB console into buf (max size-1
- *                  chars plus NUL).  Echoes characters and handles backspace.
- *                  Blocks until Enter is pressed.  Only for the shell thread,
- *                  which includes command handlers: two readers would each
- *                  get some of the characters.
+ * shell_readline — read one line from the console (USB and the WiFi console)
+ *                  into buf (max size-1 chars plus NUL).  Echoes characters
+ *                  and handles backspace.  Blocks until Enter is pressed.
+ *                  Only for the shell thread, which includes command handlers:
+ *                  two readers would each get some of the characters.
  *                  Returns the number of characters in the line (not counting
- *                  the NUL terminator).
+ *                  the NUL terminator), or -1 if a WiFi console connection
+ *                  started or ended while it waited: the line is dropped
+ *                  (buf is empty), since whoever was typing may be gone.
  */
 int shell_readline(char *buf, uint32_t size);
 
