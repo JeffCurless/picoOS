@@ -25,7 +25,6 @@ entries are both, and say so.
 
 | # | Severity | Area | Issue |
 |---|---|---|---|
-| 57 | Medium | sched | RP2350: the context switch does not save the FPU registers, which can crash a core |
 | 45 | Medium | console | USB stops while a thread that is printing is starved by busy ones |
 | 51 | Low | RAM | `mem_report.py` overstates free SRAM by 8 KB; smaller RAM savings left |
 | 52 | Low | wifi | DHCP server gives away an address in use, and offers a declined one again |
@@ -42,28 +41,6 @@ entries are both, and say so.
 ---
 
 ## Medium
-
-### #57 — RP2350: the context switch does not save the FPU registers
-
-**Where:** `isr_pendsv` in `src/kernel/sched_asm.S`.
-
-When a thread that has used the FPU is interrupted, the Cortex-M33 only reserves
-room for `s0`-`s15` on its stack. It writes them there later, when that core next
-uses the FPU ("lazy stacking"). PendSV never forces that write, so it can come
-after the thread has moved to the other core or has been freed, and then it
-overwrites a live stack. `s16`-`s31` are not saved at all.
-
-An app needs no floats to hit this: GCC uses an FPU register to clear two fields
-in `task_create_thread_on()`. Found on a Pimoroni Pico Plus 2 W with the
-`pico2w` Display Pack 2 kit: `run hwtest kill-new` stops core 1 with a HardFault,
-usually on the second run. 0.6.7, 0.6.8 and 0.6.9 all fail. 0.6.6 has the same code.
-RP2040 has no FPU and is not affected.
-
-**Fix:** when bit 4 of `EXC_RETURN` is 0, save `s16`-`s31` with `vstmdb` before
-`r4`-`r11`, and restore them after. This also forces the delayed write. Tried in a
-scratch build: `kill-new` passes 25 times in a row, and so does the whole
-hardware suite. It takes 64 more bytes of stack in a thread that uses the FPU.
-Still to do: a hardware test that checks float values across switches.
 
 ### #45 — USB stops while a thread that is printing is starved
 
@@ -242,7 +219,8 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
-| 13 | An event-flags waiter could be lost, two primitives held at once could hang a core, and `spinlock_init()` panicked when the hardware spinlocks ran out (L2, L3, L4) | 0.6.9 | |
+| 57 | RP2350: the context switch did not save the FPU registers, which could crash a core, even if no app used floats | 0.7.0 | |
+| 13 | An event-flags waiter could be lost, two primitives held at once could hang a core, and `spinlock_init()` panicked when the hardware spinlocks ran out (L2, L3, L4) | 0.6.9 | 9b294fb |
 | 35 | Stale comments and docs (thread count, "boundary-tag" heap) | 0.6.8 | fd4e62b |
 | 33 | Mutex and semaphore barging, no priority inheritance: now number 15 in [imperfections.md](imperfections.md) | 0.6.8 | fd4e62b |
 | 25 | Idea of a slab allocator for thread stacks: now number 14 in [imperfections.md](imperfections.md) | 0.6.8 | fd4e62b |

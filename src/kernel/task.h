@@ -49,7 +49,9 @@
 #define DEFAULT_STACK_SIZE 2048    /* general-purpose threads       */
 #define DEEP_STACK_SIZE    3072    /* threads with deep call chains */
 #define IDLE_STACK_SIZE     512    /* idle thread                   */
-#define MIN_STACK_SIZE      256    /* task_create_thread refuses less */
+#define MIN_STACK_SIZE      256    /* task_create_thread refuses less.  Being
+                                    * switched out takes 64 B of it, and
+                                    * 200 B on RP2350 after FPU use */
 #define STACK_CANARY       0xDEADBEEFu
 #define STACK_FILL         0xA5A5A5A5u  /* painted over a new stack: words
                                          * still holding it were never used */
@@ -113,7 +115,8 @@ typedef enum {
  * (RP2350) the FPU is present; if a thread uses FP instructions the hardware
  * saves an extended exception frame (26 words, LR=0xFFFFFFED) instead of the
  * basic frame (8 words, LR=0xFFFFFFFD).  Storing the correct EXC_RETURN per
- * thread lets PendSV return with the right value, keeping PSP aligned.
+ * thread lets PendSV return with the right value, keeping PSP aligned.  It also
+ * tells PendSV whether to save and restore s16-s31.
  * On Cortex-M0+ (RP2040) there is no FPU so exc_return is always 0xFFFFFFFD.
  *
  * Do NOT reorder these first six fields without updating sched_asm.S.

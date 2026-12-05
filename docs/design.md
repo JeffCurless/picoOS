@@ -133,7 +133,7 @@ Per-thread control block (TCB):
 
 * TID, owning PID
 * stack base / size / canary
-* saved SP and EXC_RETURN (for Cortex-M33 FPU frame detection on RP2350)
+* saved SP and EXC_RETURN (tells on RP2350 whether the thread used the FPU, whose registers are then saved too)
 * priority (0 = highest, 7 = lowest)
 * affinity (THREAD_AFFINITY_ANY / C0 / C1 — enforced by the scheduler)
 * state, wake timestamp, accumulated CPU time

@@ -50,6 +50,7 @@ The tests create files named `hwt_*.txt` and delete them afterwards. A
 | `test_15_upload.py` | `console.py --upload`: a file arrives unchanged, what the shell cannot store is refused, and a refused upload runs nothing (#50) |
 | `test_20_kill.py` | A kill does not leak a held mutex or open files (#26), or a thread blocked on a primitive that is never signalled (#5), never hits another thread (#27), and is safe while the thread is being created (#55) |
 | `test_25_wake.py` | A woken thread preempts a lower-priority one within a tick or two, and equal threads still take turns (#41) |
+| `test_26_fpu.py` | FPU registers survive context switches and changes of core; only RP2350 can fail this (#57) |
 | `test_26_current.py` | `CURRENT_TCB` stays right while a thread changes core (#42) |
 | `test_27_flash_wake.py` | A thread that wakes during a flash erase does not leave core 1 halted (#43) |
 | `test_28_print.py` | No output is lost when three threads print at once (#44) |
@@ -121,6 +122,7 @@ apps) handles those in two ways:
 | `flash-wake` | self-checking | writes 20 files from a low-priority thread while a high one wakes at every tick and checks that core 1 is still counting (#43) |
 | `fs-longname` | self-checking | `vfs_open` refuses a 16-char name and makes no entry under its 15-char prefix (#7) |
 | `fs-fds` | self-checking | another fd reads the committed file during a pending write; an fd left open on a deleted file fails instead of reading the next file (#31, #8) |
+| `fpu` | self-checking | four threads keep values in `s0`-`s31` for 4 s while 1300 short threads that use the FPU come and go (#57) |
 | `locks` | self-checking | 12 spinlocks, taken from both cores around a counter; the spinlocks of 8 mutexes held at once; four event-flag waiters. Also prints what a mutex costs (#13) |
 | `print` | host-checked | three threads print 300 numbered lines each at once, on both cores; the host checks that each arrived whole and in order (#44) |
 | `holdmutex` | holder | holds a mutex for 3 s, then releases it |

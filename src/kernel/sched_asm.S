@@ -1,7 +1,7 @@
 /*
- * sched_asm.S — Cortex-M0+ PendSV context-switch handler
+ * sched_asm.S — PendSV context-switch handler, Cortex-M0+ and Cortex-M33
  *
- * picoOS / RP2040
+ * picoOS / RP2040 and RP2350
  *
  * This file contains the only hand-written assembly in the kernel.  It is
  * deliberately kept as short and readable as possible so students can trace
@@ -46,6 +46,18 @@
  *   │  pc     │
  *   │  xpsr   │
  *   └─────────┘  ← PSP before exception (= original thread SP)
+ *
+ * Floating-point registers (Cortex-M33 only)
+ * ------------------------------------------
+ * If the thread has used the FPU, bit 4 of EXC_RETURN is 0.  Then the hardware
+ * frame also has room for s0-s15 and FPSCR (above xpsr), and we save s16-s31
+ * between r11 and the hardware frame.
+ *
+ * The CPU does not fill in s0-s15 at once.  It remembers the address and writes
+ * them when this core next executes an FPU instruction ("lazy stacking").  Our
+ * vstmdb is such an instruction, so they are written before the thread can be
+ * freed or go on running on the other core.  Without it the late write would
+ * overwrite a stack that is in use again (#57).
  *
  * Struct offsets (must match tcb_t in task.h):
  *   saved_sp   is at byte offset 16 within tcb_t.
@@ -109,7 +121,12 @@ isr_pendsv:
 
 #if defined(__ARM_ARCH_8M_MAIN__) || defined(__ARM_ARCH_7M__)
     /* Cortex-M33/M4/M7: STMDB handles high registers directly. */
-    stmdb   r0!, {r4-r11}       /* r0 = new saved_sp (decremented by 32) */
+#if defined(__ARM_FP)
+    tst     lr, #0x10           /* bit 4 clear: the thread used the FPU  */
+    it      eq
+    vstmdbeq r0!, {s16-s31}     /* also makes the CPU write s0-s15 now   */
+#endif
+    stmdb   r0!, {r4-r11}       /* r0 = new saved_sp                     */
 #else
     /* Cortex-M0+: no STMDB for r8-r11; use staging-register workaround. */
     /* Make room for 8 words (32 bytes) on the PSP stack. */
@@ -216,7 +233,13 @@ isr_pendsv:
 
 #if defined(__ARM_ARCH_8M_MAIN__) || defined(__ARM_ARCH_7M__)
     /* Cortex-M33/M4/M7: LDMIA handles high registers directly. */
-    ldmia   r0!, {r4-r11}       /* r0 = saved_sp + 32 = hw frame base   */
+    ldmia   r0!, {r4-r11}
+#if defined(__ARM_FP)
+    tst     lr, #0x10           /* LR = the new thread's EXC_RETURN      */
+    it      eq
+    vldmiaeq r0!, {s16-s31}
+#endif
+                                /* r0 = hw frame base                    */
 #else
     /* Cortex-M0+: staging-register workaround. */
     /* Load the r8-r11 values (at offset +16) into r4-r7 as staging. */
