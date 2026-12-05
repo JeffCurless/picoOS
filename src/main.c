@@ -183,7 +183,7 @@ int main(void)
      * 4. Kernel subsystem initialisation (order matters)
      * ------------------------------------------------------------------ */
     kmem_init();   /* heap must be ready before any kmalloc        */
-    sync_init();   /* claim HW spinlocks for event_waiter_pool     */
+    sync_init();   /* claim the HW spinlocks all primitives share  */
     task_init();   /* TCB/PCB pools, ID counters                   */
     dev_init();    /* register device descriptors                  */
     vfs_init();    /* mount /dev entries, open-fd table            */

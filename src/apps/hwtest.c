@@ -41,6 +41,7 @@
  *   run hwtest wake            self-checking: a woken thread preempts lower ones at once (#41)
  *   run hwtest current         self-checking: CURRENT_TCB while changing core (#42)
  *   run hwtest flash-wake      self-checking: core 1 runs again before a woken thread (#43)
+ *   run hwtest locks           self-checking: spinlocks without limit, event-flag waiters (#13)
  *   run hwtest print           host-checked: three threads print at once (#44)
  *   run hwtest holdmutex       holder: lock a mutex for HOLD_MS, then unlock
  *   run hwtest holdfile        holder: keep hwt_hold.txt open for writing, forever
@@ -1187,6 +1188,112 @@ static void mode_leakfile(void)
 }
 
 /* =========================================================================
+ * locks (#13) — more spinlocks than there are hardware ones, spinlocks held
+ * inside each other, and event-flag waiters that each wait for something else.
+ * One thread per core adds to a counter, which only the lock protects: if it
+ * lets both in, additions get lost.
+ * ========================================================================= */
+#define LK_LOCKS   12u      /* only 8 hardware locks can be claimed */
+#define LK_ROUNDS  20000u
+#define LK_MUTEXES 8u       /* several share a hardware lock */
+#define LK_TIMED   10000u
+
+static spinlock_t        lk_locks[LK_LOCKS];
+static kmutex_t          lk_mutexes[LK_MUTEXES];
+static volatile uint32_t lk_count;
+static volatile bool     lk_done[2];
+
+static void lk_adder(void *arg)
+{
+    for (uint32_t i = 0u; i < LK_ROUNDS; i++) {
+        /* The last lock guards the counter.  All the others are taken around
+         * it, always in the same order: every lock is held at once. */
+        uint32_t save[LK_LOCKS];
+        uint32_t from = (i % 16u == 0u) ? 0u : LK_LOCKS - 1u;
+        for (uint32_t k = from; k < LK_LOCKS; k++) { save[k] = spinlock_irq_acquire(&lk_locks[k]); }
+        lk_count = lk_count + 1u;
+        for (uint32_t k = LK_LOCKS; k-- > from; ) { spinlock_irq_release(&lk_locks[k], save[k]); }
+    }
+    lk_done[(intptr_t)arg] = true;
+}
+
+static event_flags_t     lk_ev;
+static volatile uint32_t lk_woken;      /* one bit per waiter */
+
+static const struct { uint32_t mask; bool all; } lk_waits[4] = {
+    { 0x1u, false }, { 0x6u, true }, { 0x6u, false }, { 0x8u, true },
+};
+
+static void lk_waiter(void *arg)
+{
+    uint32_t i = (uint32_t)(intptr_t)arg;
+    (void)event_flags_wait(&lk_ev, lk_waits[i].mask, lk_waits[i].all);
+    uint32_t save = spinlock_irq_acquire(&lk_locks[0]);
+    lk_woken |= 1u << i;
+    spinlock_irq_release(&lk_locks[0], save);
+}
+
+static bool lk_set(uint32_t flags, uint32_t want)
+{
+    event_flags_set(&lk_ev, flags);
+    sys_sleep(50);
+    return lk_woken == want;
+}
+
+static void mode_locks(void)
+{
+    uint32_t used, total, now;
+    sync_spinlock_report(&used, &total);
+    for (uint32_t i = 0u; i < LK_LOCKS; i++) { spinlock_init(&lk_locks[i]); }
+    sync_spinlock_report(&now, &total);
+    shell_print("[hwtest]   hardware locks in use: %u before, then %u of %u\r\n",
+                (unsigned)used, (unsigned)now, (unsigned)total);
+    check(now == total, "more spinlocks than hardware locks");
+
+    lk_count = 0u;
+    lk_done[0] = lk_done[1] = false;
+    uint32_t t0 = time_us_32();
+    wk_start("hwt-add0", lk_adder, 0, 4u, THREAD_AFFINITY_C0);
+    wk_start("hwt-add1", lk_adder, 1, 4u, THREAD_AFFINITY_C1);
+    bool done = wait_flag(&lk_done[0], 20000u) && wait_flag(&lk_done[1], 20000u);
+    shell_print("[hwtest]   %u of %u additions, %u ms\r\n", (unsigned)lk_count,
+                (unsigned)(2u * LK_ROUNDS), (unsigned)((time_us_32() - t0) / 1000u));
+    check(done && lk_count == 2u * LK_ROUNDS, "each still keeps the other core out");
+
+    /* Two primitives at once, whatever hardware lock they share. */
+    uint32_t save[LK_MUTEXES];
+    for (uint32_t i = 0u; i < LK_MUTEXES; i++) { kmutex_init(&lk_mutexes[i]); }
+    for (uint32_t i = 0u; i < LK_MUTEXES; i++) { save[i] = spinlock_irq_acquire(&lk_mutexes[i].spin); }
+    for (uint32_t i = LK_MUTEXES; i-- > 0u; )  { spinlock_irq_release(&lk_mutexes[i].spin, save[i]); }
+    check(true, "the spinlocks of 8 mutexes can be held at once");
+
+    event_flags_init(&lk_ev);
+    lk_woken = 0u;
+    for (int i = 0; i < 4; i++) { wk_start("hwt-wait", lk_waiter, i, 4u, THREAD_AFFINITY_ANY); }
+    sys_sleep(50);
+    check(lk_woken == 0u, "four threads wait for event flags");
+    check(lk_set(0x2u, 0x4u), "one flag of two wakes only the thread that takes any");
+    check(lk_set(0x4u, 0x6u), "the second wakes the one that needs both");
+    check(lk_set(0x9u, 0xFu), "two threads are woken at once");
+
+    /* Not checked, only to see what a lock costs. */
+    t0 = time_us_32();
+    for (uint32_t i = 0u; i < LK_TIMED; i++) {
+        kmutex_lock(&lk_mutexes[0]);
+        kmutex_unlock(&lk_mutexes[0]);
+    }
+    uint32_t mutex_ns = (time_us_32() - t0) / (LK_TIMED / 1000u);
+    shell_print("[hwtest]   mutex lock and unlock: %u ns\r\n", (unsigned)mutex_ns);
+
+    for (uint32_t i = 0u; i < LK_LOCKS; i++) {       /* give the hardware locks back */
+        if (!lk_locks[i].shared) { spin_lock_unclaim(spin_lock_get_num(lk_locks[i].hw)); }
+        lk_locks[i].hw = NULL;
+    }
+    sync_spinlock_report(&now, &total);
+    check(now == used, "the hardware locks are free again");
+}
+
+/* =========================================================================
  * Entry point
  * ========================================================================= */
 typedef struct {
@@ -1209,6 +1316,7 @@ static const hwtest_mode_t modes[] = {
     { "wake",       mode_wake,       true,  "a woken thread preempts lower ones at once (#41)" },
     { "current",    mode_current,    true,  "CURRENT_TCB is right while a thread changes core (#42)" },
     { "flash-wake", mode_flash_wake, true,  "core 1 runs again before a woken thread does (#43)" },
+    { "locks",      mode_locks,      true,  "spinlocks without limit, event-flag waiters (#13)" },
     { "print",      mode_print,      false, "three threads print at once, the host checks (#44)" },
     { "holdmutex",  mode_holdmutex,  false, "hold a mutex for 3 s" },
     { "holdfile",   mode_holdfile,   false, "keep hwt_hold.txt open for writing" },

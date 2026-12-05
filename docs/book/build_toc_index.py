@@ -117,7 +117,7 @@ INDEX_TERMS: List[Tuple[str, Optional[str], Optional[List[str]]]] = [
     ("PID ranges", None, ["4.2", "13.4"]),
     ("power loss", r"Pull the power|power cut", None),
     ("preemption", r"preempt", None),
-    ("`prim_pool` (stripe pool)", r"prim_pool|stripe", None),
+    ("`prim_pool`", r"prim_pool", None),
     ("priorities", None, ["5", "5.2", "5.3", "8.10", "14.3"]),
     ("priority inheritance", r"priority inheritance", None),
     ("priority inversion", r"priority inversion", None),

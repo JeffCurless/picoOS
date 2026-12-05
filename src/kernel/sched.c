@@ -790,7 +790,7 @@ bool sched_trace_get(uint32_t seq, trace_event_t *out)
  * ------------------------------------------------------------------------- */
 void sched_init(void)
 {
-    /* Claim the RP2040 hardware spinlock for SMP-safe ready-queue access.
+    /* Claim a hardware spinlock for SMP-safe ready-queue access.
      * Must be done before Core 1 starts scheduling (i.e. before sched_start). */
     spinlock_init(&sched_lock);
 

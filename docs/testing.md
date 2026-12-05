@@ -83,7 +83,7 @@ The kernel modules under test (`mem.c`, `sync.c`, `task.c`, `bluetooth.c`, `fs.c
 
 ---
 
-### 2 — `test_sync` (44 tests) — synchronisation primitives
+### 2 — `test_sync` (45 tests) — synchronisation primitives
 
 **Source**: `tests/sync/test_sync.c`  
 **Module under test**: `src/kernel/sync.c`  
@@ -466,7 +466,7 @@ and pumps USB for ~500 ms before halting (so the message reaches the host termin
 
 | Mechanism | Covers |
 |---|---|
-| **Spinlock spin-loop timeout** | `spinlock_irq_acquire`'s software fallback (used when no hardware spinlock is attached, `hw == NULL`, as in host tests) records a `time_us_64()` deadline and calls `lock_deadlock_panic()` if it expires. The hardware-spinlock path on the target and `spinlock_acquire` spin without a timeout |
+| **Spinlock spin-loop timeout** | `spinlock_irq_acquire()` on a lock whose state is a word in RAM (all primitives, and spinlocks without a hardware lock of their own) has a `time_us_64()` deadline and calls `lock_deadlock_panic()` if it expires. On a lock that owns a hardware spinlock a core spins without a timeout |
 | **SysTick BLOCKED-thread scanner** | Every 1 ms SysTick checks all `THREAD_BLOCKED` threads; if any has `blk_time_us` set and has waited longer than the threshold, it sets a victim pointer and pends PendSV |
 | **`sched_next_thread()` check** | Called from PendSV with PRIMASK set (same environment as `stack_overflow_panic`); reads the victim pointer and calls `lock_deadlock_panic()` before returning |
 

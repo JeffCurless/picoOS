@@ -296,7 +296,7 @@ Thread affinity is set per-TCB with one of three constants:
 | `THREAD_AFFINITY_C0` | 0 | Core 0 only |
 | `THREAD_AFFINITY_C1` | 1 | Core 1 only |
 
-SMP correctness is provided by the SIO hardware spinlocks (the Cortex-M0+ has no LDREX/STREX).  Dedicated hardware locks guard the scheduler ready queues, the kernel heap and the event-waiter pool.  Mutexes, semaphores, event flags and message queues share a small striped pool of hardware locks, so applications can create as many as they like.  A spinlock disables interrupts on the local core only while it is held.  See [docs/locking.md](docs/locking.md) for the full design.
+SMP correctness is provided by the SIO hardware spinlocks (the Cortex-M0+ has no LDREX/STREX).  Dedicated hardware locks guard the scheduler ready queues, the kernel heap and the thread and process tables.  Mutexes, semaphores, event flags and message queues keep their lock in RAM and share two hardware locks to change it, so applications can create as many as they like.  A spinlock disables interrupts on the local core only while it is held.  See [docs/locking.md](docs/locking.md) for the full design.
 
 The `threads` command shows which core each thread is bound to (`0`, `1`, or `*` for any-core).
 

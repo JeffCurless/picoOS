@@ -167,25 +167,14 @@ asynchronously, freeing the shell to process the next command immediately.
 
 ---
 
-## 8. Linear waiter scan in event flags
+## 8. Linear waiter scan in event flags (fixed in 0.6.9)
 
-**Current behavior**: When `event_flags_set()` is called it scans a flat
-`event_waiter_pool[MAX_EVENT_WAITERS]` array (sized `MAX_THREADS`) to find
-threads waiting on the posted bits. This runs with interrupts disabled while
-holding both the object's stripe lock and `event_pool_lock`, adding
-O(MAX_THREADS) latency to every event post.
-
-**File:line**: `src/kernel/sync.c:591` (`event_flags_set`), `src/kernel/sync.c:543`
-(`event_waiter_pool`)
-
-**Better implementation**: Embed a per-`event_flags_t` intrusive linked list of
-waiters. `event_flags_set()` traverses only the threads actually waiting on that
-specific event object, which is typically 1–3 threads, giving O(waiters) not
-O(MAX_THREADS).
-
-**SRAM impact**: None (pointer overhead per waiter; removes global pool)
-
-**Difficulty**: Medium
+`event_flags_set()` used to search a table of all waiters in the system, with a
+lock of its own, once for every thread that waited on the object. Now each waiter
+keeps its condition in its TCB (`wait_mask`, `wait_for_all`), and
+`event_flags_set()` only walks the list of threads that wait on this object. The
+change is worth reading as an example: moving data to where it is used removed a
+table, a lock and a bug.
 
 ---
 
@@ -371,8 +360,8 @@ up (priority inversion).
 
 None of the fixes above saves SRAM. Thread stacks are already `kmalloc`'d from
 the kernel heap at creation and `kfree`'d on exit, so an unused TCB slot costs
-only its TCB (about 72 bytes), and a PCB about 300 bytes: with 32 threads and
-16 processes the pools together are about 7 KB.
+only its TCB (96 bytes), and a PCB 168 bytes: with 32 threads and
+16 processes the pools together are about 6 KB.
 
 The large, adjustable items are:
 

@@ -79,7 +79,7 @@ Jeff Curless · November 2026
     - [8.5 Blocking locks](#s-8-5)
     - [8.6 Semaphores](#s-8-6)
     - [8.7 Event flags](#s-8-7)
-    - [8.8 Sharing hardware locks: the stripe pool](#s-8-8)
+    - [8.8 Sharing hardware locks](#s-8-8)
     - [8.9 Deadlock](#s-8-9)
     - [8.10 Priority inversion](#s-8-10)
     - [8.11 Locks that belong to a core](#s-8-11)
@@ -1059,7 +1059,7 @@ It disables interrupts *and* takes the hardware lock. Both are needed:
 - The hardware lock keeps the **other core** out.
 - Disabling interrupts keeps **this core** from switching threads while it holds the lock. Without it, a thread could be preempted while holding the lock, and every other thread that wants it would spin uselessly for a whole time slice.
 
-The rule for spinlocks: **hold them for microseconds, never across anything that waits.** Spinning wastes a whole core. picoOS uses dedicated spinlocks for just four hot structures: the ready queues (`sched_lock`), the heap (`heap_lock`), a table of event waiters (`event_pool_lock`) and the TCB and PCB tables with their ID counters (`task_lock`).
+The rule for spinlocks: **hold them for microseconds, never across anything that waits.** Spinning wastes a whole core. picoOS gives a hardware spinlock of its own to just three hot structures: the ready queues (`sched_lock`), the heap (`heap_lock`) and the TCB and PCB tables with their ID counters (`task_lock`).
 
 <a id="s-8-5"></a>
 ### 8.5 Blocking locks
@@ -1112,15 +1112,27 @@ A semaphore is a counter that never goes below zero. `wait` takes one unit, slee
 Event flags are 32 bits that threads can set, clear and wait on. A thread can wait for **any** of several bits or for **all** of them. The WiFi code uses this to wake an app when a scan window is ready *or* when scanning has stopped (`CONT_EV_READY | CONT_EV_STOP`). Unlike a semaphore, setting a flag that is already set does nothing: flags remember *whether*, not *how many*.
 
 <a id="s-8-8"></a>
-### 8.8 Sharing hardware locks: the stripe pool
+### 8.8 Sharing hardware locks
 
-The RP2040 has only 32 spinlock registers, and the SDK reserves most of them. Early versions of picoOS gave every mutex its own register and halted silently after a handful. Today all blocking primitives share a pool of four, `prim_pool`, picked from the object's address:
+The RP2040 has only 32 spinlock registers, and the SDK reserves most of them. Early versions of picoOS gave every mutex its own register and halted silently after a handful. But a mutex needs very little from the hardware. Its spinlock can be an ordinary word in RAM: 0 for free, 1 for held. Only one step must be atomic, *test the word and set it*, and for that step all mutexes can borrow the same register:
 
 ```c
-idx = (address >> 4) % 4;
+while (1) {
+    save = spin_lock_blocking(hw);       /* IRQs off, take the register */
+    bool got = (s->lock == 0);
+    if (got) s->lock = 1;
+    spin_unlock_unsafe(hw);              /* give it back at once        */
+    if (got) return save;                /* we hold s; IRQs stay off    */
+    restore_interrupts(save);
+    while (s->lock != 0) { }             /* wait without the register   */
+}
 ```
 
-You can now create as many mutexes as memory allows. The cost: two unrelated mutexes may share a register. That is harmless for the few cycles of a state update, but **a thread must never hold two primitives' spinlocks at once** — if they share a register, the core spins on itself forever. The shell's `info` command shows how many hardware locks are in use.
+This is how all blocking primitives work, with two registers in a small pool, `prim_pool`, picked from the object's address. You can create as many mutexes as memory allows. `spinlock_init()` does the same once no register is left.
+
+The important rule is in the second comment: **the register is never held while waiting.** An earlier version broke it. It shared four registers but kept one for as long as the mutex's spinlock was held. If a thread held the spinlocks of two mutexes that shared a register, the core spun on itself forever, with interrupts off. Borrowing something for a moment is safe; holding it while you wait for something else is how deadlocks start.
+
+The price is time: on a Pico W, locking and unlocking a free mutex takes 3.6 µs, and took 2.8 µs before. The shell's `info` command shows how many registers are in use.
 
 <a id="s-8-9"></a>
 ### 8.9 Deadlock
@@ -1135,8 +1147,8 @@ Thread A holds lock 1 and waits for lock 2. Thread B holds lock 2 and waits for 
 Break any one and deadlock cannot happen. The easiest to break is the fourth: always take locks in the same order. picoOS writes its order down in `docs/locking.md`:
 
 ```
-primitive's stripe  ->  event_pool_lock  ->  sched_lock  ->  heap_lock
-                                            sched_lock  ->  task_lock
+primitive's lock  ->  sched_lock  ->  heap_lock
+                      sched_lock  ->  task_lock
 ```
 
 No code path takes them in the other direction. `task_lock` is a **leaf**: nothing takes another lock while holding it. `task.c` calls `kmalloc()` and `kfree()` only before or after its critical section.
@@ -1946,7 +1958,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 **D**
 
-- deadlock — [2.5](#s-2-5), [8.9](#s-8-9), [8.11](#s-8-11)
+- deadlock — [2.5](#s-2-5), [8.8](#s-8-8), [8.9](#s-8-9), [8.11](#s-8-11)
 - `dev_console_poll()` — [5.4](#s-5-4), [6.2](#s-6-2)
 - `device_t` — [11.1](#s-11-1)
 - `dev_ioctl()` — [8.13](#s-8-13), [10.4](#s-10-4), [11.2](#s-11-2), [14.1](#s-14-1), [14.2](#s-14-2)
@@ -1986,7 +1998,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 - idle threads — [3.2](#s-3-2), [5.4](#s-5-4), [6.1](#s-6-1), [6.2](#s-6-2)
 - inter-processor interrupt — [6.6](#s-6-6), [16.2](#s-16-2)
-- interrupts, disabling — [5.5](#s-5-5), [6.1](#s-6-1), [6.4](#s-6-4), [8.2](#s-8-2), [8.4](#s-8-4), [11.3](#s-11-3), [12.5](#s-12-5)
+- interrupts, disabling — [5.5](#s-5-5), [6.1](#s-6-1), [6.4](#s-6-4), [8.2](#s-8-2), [8.4](#s-8-4), [8.8](#s-8-8), [11.3](#s-11-3), [12.5](#s-12-5)
 - ioctl — [11](#ch-11), [11.1](#s-11-1), [11.2](#s-11-2)
 
 **J**
@@ -2030,7 +2042,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - PID ranges — [4.2](#s-4-2), [13.4](#s-13-4)
 - power loss — [12.7](#s-12-7), [12.9](#s-12-9)
 - preemption — [5](#ch-5), [5.1](#s-5-1), [5.7](#s-5-7), [8.4](#s-8-4), [8.9](#s-8-9), [8.11](#s-8-11), [12.5](#s-12-5)
-- `prim_pool` (stripe pool) — [8.8](#s-8-8), [8.9](#s-8-9)
+- `prim_pool` — [8.8](#s-8-8)
 - priorities — [5](#ch-5), [5.2](#s-5-2), [5.3](#s-5-3), [8.10](#s-8-10), [14.3](#s-14-3)
 - priority inheritance — [8.10](#s-8-10), [8.14](#s-8-14), [16.2](#s-16-2)
 - priority inversion — [8.10](#s-8-10)

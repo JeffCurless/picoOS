@@ -30,76 +30,41 @@
  * HW spinlock budget
  *
  * The RP2040 has 32 HW spinlock registers, but only 8 of them — IDs 24-31,
- * the SDK's "claim-free" range — are reachable via spin_lock_claim_unused(),
- * which is what spinlock_init() below calls.  IDs 0-13 are reserved for the
- * SDK's own use; 16-23 are a separate "striped" pool that the SDK shares
- * internally for mutex_init()/sem_init()/critical_section_init() (and hence
- * for lwIP, BTstack, and async_context) — designed to tolerate contention,
- * so it never exhausts.  The 8-slot claim-free range is the one that can.
+ * the SDK's "claim-free" range — can be claimed on demand.  IDs 0-13 are
+ * reserved for the SDK's own use; 16-23 are a separate "striped" pool that the
+ * SDK shares internally for mutex_init()/sem_init()/critical_section_init().
+ * On a W board the SDK, lwIP and the CYW43 driver take some of the 8 too.
  *
- * A prior revision gave every ksemaphore_t / event_flags_t / mqueue_t its own
- * HW spinlock; creating more than a handful would make spin_lock_claim_unused
- * (true) panic and halt the system silently (commit 9a4ac10, fixed by
- * aa38e26).  That fix introduced one HW spinlock shared by those three types,
- * but kmutex_t — the one primitive an application can freely instantiate,
- * since "process" is a software abstraction with no MPU enforcement — still
- * claimed one HW spinlock per instance.
+ * So there are two kinds of spinlock_t:
  *
- * This revision generalises the fix: all four primitive types now draw their
- * HW spinlock from prim_pool[] below, a small fixed-size striping pool — the
- * same technique the SDK uses for its own internal striped range.  Spreading
- * objects across PRIM_POOL_SIZE stripes (rather than funnelling everything
- * through one shared lock) keeps cross-object contention low while bounding
- * total HW spinlock consumption to a constant, no matter how many software
- * locks the OS or an application creates.
+ *   dedicated  It has a HW spinlock of its own and holds it for as long as the
+ *              lock is held.  For the hottest paths in the kernel: heap_lock
+ *              (mem.c), sched_lock (sched.c) and task_lock (task.c).
+ *   shared     The lock is the word s->lock, in RAM.  Only the test-and-set of
+ *              that word needs the hardware, so one of the HW spinlocks in
+ *              prim_pool[] is held for a few instructions and never while
+ *              waiting.  Any number of locks can share one, and they can be
+ *              held inside each other.  All of kmutex_t, ksemaphore_t,
+ *              event_flags_t and mqueue_t use these, and so does
+ *              spinlock_init() once the 8 are gone.
  *
- * The pool's first two stripes claim PICO_SPINLOCK_ID_OS1 and _OS2 (IDs 14,
- * 15) directly instead of going through spin_lock_claim_unused().  The SDK
- * documents these as "reserved for exclusive use by an operating system...
- * co-existing with the SDK," and a full-tree search confirms nothing in the
- * SDK, CYW43, lwIP, or BTstack ever claims them — two HW spinlocks for free,
- * without touching the scarce 8-slot claim-free range at all.
+ * prim_pool[] is the two IDs (14, 15) that the SDK keeps free for an operating
+ * system, so it takes none of the 8.
  *
- * picoOS's total HW spinlock claims, with this revision:
- *   event_pool_lock, heap_lock (mem.c), sched_lock (sched.c),
- *     task_lock (task.c) — one each,
- *     dedicated, because they sit on the hottest paths in the kernel (every
- *     kmalloc/kfree, every context switch); sharing a stripe with unrelated
- *     objects there would be a real throughput loss.
- *   prim_pool[0..PRIM_POOL_SIZE-1] — shared by kmutex_t, ksemaphore_t,
- *     event_flags_t, and mqueue_t via prim_pool_assign().
- * That's (4 + PRIM_POOL_SIZE) HW spinlocks total, of which (2 +
- * PRIM_POOL_SIZE) come from the contended claim-free range (event_pool_lock,
- * heap_lock, sched_lock, task_lock, plus all but the first two pool stripes) —
- * see sync_spinlock_report() for a runtime view of how much headroom remains.
+ * History: at first every primitive claimed a HW spinlock of its own, and a
+ * handful of them halted the system (9a4ac10).  Then they shared HW spinlocks
+ * that were held like dedicated ones, so holding two primitives at once could
+ * make a core wait for itself.
  * ------------------------------------------------------------------------- */
-#define PRIM_POOL_SIZE 4
+#define PRIM_POOL_SIZE 2
 
-/* Protects event_waiter_pool[] across all event_flags_t objects.
- * Without this, concurrent event_flags_set() calls on different objects
- * from two cores can race on the shared pool. */
-static spinlock_t event_pool_lock = {0};
+static spin_lock_t *prim_pool[PRIM_POOL_SIZE];
 
-/* Shared striping pool — see "HW spinlock budget" above.  Each entry wraps
- * exactly one RP2040 HW spinlock; kmutex_t / ksemaphore_t / event_flags_t /
- * mqueue_t alias their spin.hw to one of these via prim_pool_assign() instead
- * of claiming a HW spinlock of their own. */
-static spinlock_t prim_pool[PRIM_POOL_SIZE];
-
-/* claim_spinlock_by_id — claim a *specific* RP2040 HW spinlock by ID instead
- * of letting the SDK pick one from the contended claim-free range (24-31).
- *
- * Used only for the OS1/OS2 IDs that the SDK carves out for OS use and never
- * touches itself.  spin_lock_claim() registers the claim in the SDK's claim
- * bitmask purely for hygiene — spin_lock_claim_unused() never selects IDs
- * outside 24-31 regardless, but registering the claim makes any future
- * accidental double-claim of these IDs assert loudly instead of corrupting
- * shared state quietly. */
-static void claim_spinlock_by_id(spinlock_t *s, uint lock_num)
+static void spinlock_reset(spinlock_t *s, spin_lock_t *hw, bool shared)
 {
-    spin_lock_claim(lock_num);
-    s->hw   = spin_lock_init(lock_num);
-    s->lock = 0u;
+    s->hw     = hw;
+    s->shared = shared;
+    s->lock   = 0u;
 #ifdef PICOOS_LOCK_DEBUG
     s->acq_file = NULL;
     s->acq_line = 0;
@@ -107,25 +72,13 @@ static void claim_spinlock_by_id(spinlock_t *s, uint lock_num)
 #endif
 }
 
-/* prim_pool_assign — alias *s to one of the shared pool's HW spinlocks.
- *
- * The stripe is chosen from the object's own address rather than a shared
- * counter: that spreads objects across stripes — better than funnelling
- * everything through a single lock, as the original shared_prim_lock did —
- * without needing any additional synchronised state (and hence no extra
- * lock) to make the choice.  Must be called before *s is used from more than
- * one core. */
-static void prim_pool_assign(spinlock_t *s, const void *owner)
+/* spinlock_init_shared — make *s a shared lock, which costs no HW spinlock.
+ * Which one it borrows for the test-and-set follows from its address: that
+ * spreads the locks without a counter that would need a lock itself.  Must be
+ * called before *s is used from more than one core. */
+static void spinlock_init_shared(spinlock_t *s)
 {
-    uintptr_t idx = ((uintptr_t)owner >> 4) % PRIM_POOL_SIZE;
-
-    s->hw   = prim_pool[idx].hw;
-    s->lock = 0u;
-#ifdef PICOOS_LOCK_DEBUG
-    s->acq_file = NULL;
-    s->acq_line = 0;
-    s->acq_tid  = -1;
-#endif
+    spinlock_reset(s, prim_pool[((uintptr_t)s >> 4) % PRIM_POOL_SIZE], true);
 }
 
 void sync_spinlock_report(uint32_t *used, uint32_t *total)
@@ -143,15 +96,13 @@ void sync_spinlock_report(uint32_t *used, uint32_t *total)
 
 void sync_init(void)
 {
-    /* Stripes 0 and 1 ride the free OS1/OS2 IDs; the rest draw from the
-     * regular claim-free range via spinlock_init(). */
-    claim_spinlock_by_id(&prim_pool[0], PICO_SPINLOCK_ID_OS1);
-    claim_spinlock_by_id(&prim_pool[1], PICO_SPINLOCK_ID_OS2);
-    for (uint32_t i = 2; i < PRIM_POOL_SIZE; i++) {
-        spinlock_init(&prim_pool[i]);
+    /* Claiming them is only hygiene: spin_lock_claim_unused() never picks these
+     * IDs, but a second claim by someone else now fails loudly. */
+    static const uint ids[PRIM_POOL_SIZE] = { PICO_SPINLOCK_ID_OS1, PICO_SPINLOCK_ID_OS2 };
+    for (uint32_t i = 0u; i < PRIM_POOL_SIZE; i++) {
+        spin_lock_claim(ids[i]);
+        prim_pool[i] = spin_lock_init(ids[i]);
     }
-
-    spinlock_init(&event_pool_lock);
 }
 
 /* Prevent the PICOOS_LOCK_DEBUG macro wrappers declared in sync.h from
@@ -169,71 +120,72 @@ void sync_init(void)
  * Spinlock
  * =========================================================================
  *
- * Two variants — see sync.h for the usage contract of each.
+ * spinlock_irq_acquire() saves the interrupt state, disables interrupts for as
+ * long as the lock is held, and spinlock_irq_release() restores it.  Interrupts
+ * must be off: the critical sections make scheduler calls (sched_block, ...)
+ * that must be atomic with respect to PendSV, and a holder that was switched
+ * out would keep the other core spinning.
  *
- * spinlock_irq_acquire/release: saves interrupt state, disables IRQs while
- * the lock is held, and restores on release.  Required whenever the critical
- * section makes scheduler calls (sched_block, sched_remove_thread, etc.)
- * that must be atomic with respect to PendSV.
- *
- * spinlock_acquire/release: plain busy-wait with no interrupt manipulation.
- * Use only when the caller already controls interrupt state or the section
- * contains no scheduler calls.
- *
- * Cortex-M0+ has no LDREX/STREX, so both versions get cross-core atomicity
- * from the RP2040 SIO hardware spinlock in s->hw.  The software s->lock
- * word is only a fallback for early single-core boot (hw == NULL).
+ * Cortex-M0+ has no LDREX/STREX, so cross-core atomicity comes from a HW
+ * spinlock: see "HW spinlock budget" for the two kinds.  Before sync_init(),
+ * and for a spinlock_t that was never initialised, hw is NULL.  Only core 0
+ * runs then, and turning interrupts off is enough.
  * ========================================================================= */
 
-/* spinlock_init — claim a free RP2040 hardware spinlock for SMP-safe use.
- * Must be called once before the spinlock is first acquired on more than one
- * core.  The {0} default leaves hw = NULL, which causes the IRQ-disable-only
- * fallback to be used (safe during single-core init before sched_start). */
+/* spinlock_init — a dedicated lock if there is a free HW spinlock, else a
+ * shared one.  Both work the same for the caller. */
 void spinlock_init(spinlock_t *s)
 {
-    s->hw   = spin_lock_init(spin_lock_claim_unused(true));
-    s->lock = 0u;
-#ifdef PICOOS_LOCK_DEBUG
-    s->acq_file = NULL;
-    s->acq_line = 0;
-    s->acq_tid  = -1;
-#endif
+    int id = spin_lock_claim_unused(false);
+    if (id >= 0) {
+        spinlock_reset(s, spin_lock_init((uint)id), false);
+    } else {
+        spinlock_init_shared(s);
+    }
 }
 
 uint32_t spinlock_irq_acquire(spinlock_t *s)
 {
-    if (s->hw != NULL) {
-        /* SMP-safe: RP2040 hardware spinlock disables IRQs and spins until
-         * the lock register is available on both cores atomically. */
-#ifdef PICOOS_LOCK_DEBUG
-        uint32_t save = spin_lock_blocking(s->hw);
-        s->acq_tid = CURRENT_TCB ? (int32_t)CURRENT_TCB->tid : -1;
-        return save;
-#else
-        return spin_lock_blocking(s->hw);
-#endif
-    }
+    uint32_t save;
 
-    /* Fallback (single-core init phase, hw not yet claimed): IRQ-disable only.
-     * Safe because Core 1 is not yet scheduling when this path is taken. */
+    if (s->hw != NULL && !s->shared) {
+        save = spin_lock_blocking(s->hw);
+    } else {
 #ifdef PICOOS_LOCK_DEBUG
-    uint64_t deadline = time_us_64() + (uint64_t)PICOOS_LOCK_TIMEOUT_MS * 1000u;
+        uint64_t deadline = time_us_64() + (uint64_t)PICOOS_LOCK_TIMEOUT_MS * 1000u;
 #endif
-    uint32_t save = save_and_disable_interrupts();
-    while (s->lock != 0u) {
-        restore_interrupts(save);
-        save = save_and_disable_interrupts();
+        while (1) {
+            /* Test and set the word.  The HW spinlock keeps the other core from
+             * doing the same, and is released at once. */
+            save = (s->hw != NULL) ? spin_lock_blocking(s->hw) : save_and_disable_interrupts();
+            bool got = (s->lock == 0u);
+            if (got) {
+                s->lock = 1u;
+            }
+            if (s->hw != NULL) {
+                spin_unlock_unsafe(s->hw);    /* includes the memory barrier */
+            }
+            if (got) {
+                break;
+            }
+            restore_interrupts(save);
+
+            /* Wait until it looks free, without the HW spinlock. */
+            while (s->lock != 0u) {
 #ifdef PICOOS_LOCK_DEBUG
-        if (time_us_64() > deadline) {
-            lock_deadlock_panic("spinlock",
-                "(spin-wait)", 0,
-                CURRENT_TCB ? (uint32_t)CURRENT_TCB->tid : 0u,
-                CURRENT_TCB ? CURRENT_TCB->name : "?",
-                s->acq_file, s->acq_line, s->acq_tid);
+                if (time_us_64() > deadline) {
+                    (void)save_and_disable_interrupts();   /* it halts the system */
+                    lock_deadlock_panic("spinlock",
+                        "(spin-wait)", 0,
+                        CURRENT_TCB ? (uint32_t)CURRENT_TCB->tid : 0u,
+                        CURRENT_TCB ? CURRENT_TCB->name : "?",
+                        s->acq_file, s->acq_line, s->acq_tid);
+                }
+#endif
+                tight_loop_contents();
+            }
         }
-#endif
     }
-    s->lock = 1u;
 #ifdef PICOOS_LOCK_DEBUG
     s->acq_tid = CURRENT_TCB ? (int32_t)CURRENT_TCB->tid : -1;
 #endif
@@ -242,65 +194,21 @@ uint32_t spinlock_irq_acquire(spinlock_t *s)
 
 void spinlock_irq_release(spinlock_t *s, uint32_t saved_irq)
 {
-    if (s->hw != NULL) {
 #ifdef PICOOS_LOCK_DEBUG
-        s->acq_tid  = -1;
-        s->acq_file = NULL;
-        s->acq_line = 0;
+    s->acq_tid  = -1;
+    s->acq_file = NULL;
+    s->acq_line = 0;
 #endif
+    if (s->hw != NULL && !s->shared) {
         spin_unlock(s->hw, saved_irq);
         return;
     }
 
-    /* Fallback (single-core init phase). */
+    /* Everything written under the lock must be visible before it is free.
+     * The store itself is atomic, so it needs no HW spinlock. */
+    __dmb();
     s->lock = 0u;
-#ifdef PICOOS_LOCK_DEBUG
-    s->acq_tid  = -1;
-    s->acq_file = NULL;
-    s->acq_line = 0;
-#endif
     restore_interrupts(saved_irq);
-}
-
-void spinlock_acquire(spinlock_t *s)
-{
-    if (s->hw != NULL) {
-        /* Spin-read the HW spinlock register without touching IRQ state.
-         * The register returns non-zero when successfully claimed. */
-        while (!*s->hw) { /* busy-wait */ }
-        __dmb();
-#ifdef PICOOS_LOCK_DEBUG
-        s->acq_tid = CURRENT_TCB ? (int32_t)CURRENT_TCB->tid : -1;
-#endif
-        return;
-    }
-
-    /* Fallback: software spin (single-core only). */
-    while (s->lock != 0u) { /* spin */ }
-    s->lock = 1u;
-#ifdef PICOOS_LOCK_DEBUG
-    s->acq_tid = CURRENT_TCB ? (int32_t)CURRENT_TCB->tid : -1;
-#endif
-}
-
-void spinlock_release(spinlock_t *s)
-{
-    if (s->hw != NULL) {
-#ifdef PICOOS_LOCK_DEBUG
-        s->acq_tid  = -1;
-        s->acq_file = NULL;
-        s->acq_line = 0;
-#endif
-        spin_unlock_unsafe(s->hw);
-        return;
-    }
-
-    s->lock = 0u;
-#ifdef PICOOS_LOCK_DEBUG
-    s->acq_tid  = -1;
-    s->acq_file = NULL;
-    s->acq_line = 0;
-#endif
 }
 
 /* =========================================================================
@@ -396,12 +304,9 @@ static void wake_one(tcb_t **head)
     }
 }
 
-/* Defined with the event flags below. */
-static void event_waiter_free(tcb_t *t);
-
 /* sync_kill — one attempt at killing t; task_kill_thread() repeats it on
  * KILL_RETRY.  If t is on a waiter list, take that list's lock first (lock
- * order: primitive stripe, then sched_lock), so sched_kill() can mark a
+ * order: the primitive's, then sched_lock), so sched_kill() can mark a
  * BLOCKED t dead and it can be unlinked here in one step.  The caller then
  * frees it at once instead of leaving it for a wake-up that may never
  * come (#5).
@@ -427,7 +332,6 @@ kill_result_t sync_kill(tcb_t *t, uint32_t tid)
     if (lock != NULL) {
         if (r == KILL_FREE) {
             waiter_remove(t->wait_list, t);
-            event_waiter_free(t);   /* an event-flags waiter holds a pool slot */
         }
         spinlock_irq_release(lock, save);
     }
@@ -440,7 +344,7 @@ kill_result_t sync_kill(tcb_t *t, uint32_t tid)
 
 void kmutex_init(kmutex_t *m)
 {
-    prim_pool_assign(&m->spin, m);  /* shared pooled HW spinlock — see prim_pool */
+    spinlock_init_shared(&m->spin);
     m->owner_tid  = -1;
     m->count      = 0u;
     m->waiters    = NULL;
@@ -568,7 +472,7 @@ void kmutex_lock_dbg(kmutex_t *m, const char *file, int line)
 
 void ksemaphore_init(ksemaphore_t *s, int32_t initial_count)
 {
-    prim_pool_assign(&s->spin, s);   /* shared pooled HW spinlock — see prim_pool */
+    spinlock_init_shared(&s->spin);
     s->count   = initial_count;
     s->waiters = NULL;
 }
@@ -637,65 +541,27 @@ void ksemaphore_wait_dbg(ksemaphore_t *s, const char *file, int line)
  * Event flags
  * ========================================================================= */
 
-/* Per-waiter context: we need to know what mask each waiter is waiting on
- * and whether it wants all or any bits.  We stash this in a small parallel
- * array indexed by the waiter's position in the queue.
- *
- * Teaching simplification: since MAX_THREADS is small (32), a linear scan
- * over all waiters is perfectly acceptable.
- */
-#define MAX_EVENT_WAITERS MAX_THREADS
-
-typedef struct {
-    tcb_t    *thread;
-    uint32_t  mask;
-    bool      wait_for_all;
-} event_waiter_t;
-
-static event_waiter_t event_waiter_pool[MAX_EVENT_WAITERS];
-
-/* event_waiter_alloc — reserve a slot in the event waiter pool for thread t.
- *
- * event_pool_lock protects event_waiter_pool[] across all event_flags_t
- * objects.  Without it, two cores holding different e->spin locks could race
- * on the pool simultaneously.  IRQs are already disabled by the caller's
- * spinlock_irq_acquire(&e->spin), so the nested acquire is a no-op for IRQ
- * state and only serves to claim the HW spinlock.
- *
- * Returns the pool index on success, or -1 if the pool is full. */
-static int event_waiter_alloc(tcb_t *t, uint32_t mask, bool wait_for_all)
+/* Waiters do not all wait for the same thing, so each leaves its condition in
+ * its own TCB (wait_mask, wait_for_all) before it joins the list.  Like the
+ * list, that is guarded by the event flags' lock. */
+static bool event_satisfied(uint32_t flags, uint32_t mask, bool wait_for_all)
 {
-    uint32_t save = spinlock_irq_acquire(&event_pool_lock);
-    int idx = -1;
-    for (int i = 0; i < MAX_EVENT_WAITERS; i++) {
-        if (event_waiter_pool[i].thread == NULL) {
-            event_waiter_pool[i].thread       = t;
-            event_waiter_pool[i].mask         = mask;
-            event_waiter_pool[i].wait_for_all = wait_for_all;
-            idx = i;
-            break;
-        }
-    }
-    spinlock_irq_release(&event_pool_lock, save);
-    return idx;
+    return wait_for_all ? (flags & mask) == mask : (flags & mask) != 0u;
 }
 
-/* event_waiter_free — release the pool slot held by thread t. */
-static void event_waiter_free(tcb_t *t)
+/* event_block — block the calling thread until its condition may be met.  The
+ * caller holds e's lock, then releases it and yields. */
+static void event_block(event_flags_t *e, uint32_t mask, bool wait_for_all)
 {
-    uint32_t save = spinlock_irq_acquire(&event_pool_lock);
-    for (int i = 0; i < MAX_EVENT_WAITERS; i++) {
-        if (event_waiter_pool[i].thread == t) {
-            event_waiter_pool[i].thread = NULL;
-            break;
-        }
-    }
-    spinlock_irq_release(&event_pool_lock, save);
+    tcb_t *self = (tcb_t *)CURRENT_TCB;
+    self->wait_mask    = mask;
+    self->wait_for_all = wait_for_all;
+    block_current(&e->waiters, &e->spin);
 }
 
 void event_flags_init(event_flags_t *e)
 {
-    prim_pool_assign(&e->spin, e);   /* shared pooled HW spinlock — see prim_pool */
+    spinlock_init_shared(&e->spin);
     e->flags   = 0u;
     e->waiters = NULL;
 }
@@ -707,48 +573,13 @@ void event_flags_set(event_flags_t *e, uint32_t mask)
     e->flags |= mask;
 
     /* Wake all threads whose wait condition is now satisfied. */
-    tcb_t **prev_ptr = &e->waiters;
-    tcb_t  *cur      = e->waiters;
-
-    while (cur != NULL) {
-        tcb_t *next = cur->wait_next;
-
-        /* Find this thread's wait parameters under the pool lock. */
-        bool   satisfied    = false;
-        bool   wait_for_all = false;
-        uint32_t wait_mask  = 0u;
-
-        {
-            uint32_t pool_save = spinlock_irq_acquire(&event_pool_lock);
-            for (int i = 0; i < MAX_EVENT_WAITERS; i++) {
-                if (event_waiter_pool[i].thread == cur) {
-                    wait_mask    = event_waiter_pool[i].mask;
-                    wait_for_all = event_waiter_pool[i].wait_for_all;
-                    break;
-                }
-            }
-            spinlock_irq_release(&event_pool_lock, pool_save);
+    tcb_t *next;
+    for (tcb_t *t = e->waiters; t != NULL; t = next) {
+        next = t->wait_next;
+        if (event_satisfied(e->flags, t->wait_mask, t->wait_for_all)) {
+            waiter_remove(&e->waiters, t);
+            sched_unblock(t);
         }
-
-        if (wait_for_all) {
-            satisfied = ((e->flags & wait_mask) == wait_mask);
-        } else {
-            satisfied = ((e->flags & wait_mask) != 0u);
-        }
-
-        if (satisfied) {
-            /* Remove from list. */
-            *prev_ptr = next;
-            cur->wait_next = NULL;
-            cur->wait_list = NULL;
-            cur->wait_lock = NULL;
-            event_waiter_free(cur);
-            sched_unblock(cur);
-        } else {
-            prev_ptr = &cur->wait_next;
-        }
-
-        cur = next;
     }
 
     spinlock_irq_release(&e->spin, irq_save);
@@ -766,24 +597,14 @@ uint32_t event_flags_wait(event_flags_t *e, uint32_t mask, bool wait_for_all)
     while (1) {
         uint32_t irq_save = spinlock_irq_acquire(&e->spin);
 
-        bool satisfied;
-        if (wait_for_all) {
-            satisfied = ((e->flags & mask) == mask);
-        } else {
-            satisfied = ((e->flags & mask) != 0u);
-        }
-
-        if (satisfied) {
+        if (event_satisfied(e->flags, mask, wait_for_all)) {
             uint32_t result = e->flags;
             spinlock_irq_release(&e->spin, irq_save);
             return result;
         }
 
         /* Not yet satisfied — block this thread. */
-        event_waiter_alloc((tcb_t *)CURRENT_TCB, mask, wait_for_all);
-        if (!block_current(&e->waiters, &e->spin)) {
-            event_waiter_free((tcb_t *)CURRENT_TCB);   /* killed: not waiting */
-        }
+        event_block(e, mask, wait_for_all);
         spinlock_irq_release(&e->spin, irq_save);
 
         sched_yield();
@@ -798,14 +619,7 @@ uint32_t event_flags_wait_dbg(event_flags_t *e, uint32_t mask, bool wait_for_all
     while (1) {
         uint32_t irq_save = spinlock_irq_acquire(&e->spin);
 
-        bool satisfied;
-        if (wait_for_all) {
-            satisfied = ((e->flags & mask) == mask);
-        } else {
-            satisfied = ((e->flags & mask) != 0u);
-        }
-
-        if (satisfied) {
+        if (event_satisfied(e->flags, mask, wait_for_all)) {
             uint32_t result = e->flags;
             spinlock_irq_release(&e->spin, irq_save);
             return result;
@@ -819,10 +633,7 @@ uint32_t event_flags_wait_dbg(event_flags_t *e, uint32_t mask, bool wait_for_all
         ((tcb_t *)CURRENT_TCB)->blk_holder_file = NULL;
         ((tcb_t *)CURRENT_TCB)->blk_holder_line = 0;
 
-        event_waiter_alloc((tcb_t *)CURRENT_TCB, mask, wait_for_all);
-        if (!block_current(&e->waiters, &e->spin)) {
-            event_waiter_free((tcb_t *)CURRENT_TCB);   /* killed: not waiting */
-        }
+        event_block(e, mask, wait_for_all);
         spinlock_irq_release(&e->spin, irq_save);
         sched_yield();
 
@@ -837,7 +648,7 @@ uint32_t event_flags_wait_dbg(event_flags_t *e, uint32_t mask, bool wait_for_all
 
 void mqueue_init(mqueue_t *q, uint32_t msg_size)
 {
-    prim_pool_assign(&q->spin, q);   /* shared pooled HW spinlock — see prim_pool */
+    spinlock_init_shared(&q->spin);
     q->msg_size     = (msg_size <= MQ_MSG_SIZE) ? msg_size : MQ_MSG_SIZE;
     q->head         = 0u;
     q->tail         = 0u;

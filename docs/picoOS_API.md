@@ -18,9 +18,9 @@ optional Bluetooth scanning support.
   concurrently. Each core has its own SysTick, PendSV, and `current_tcb` slot.
   Core 1 also registers as a multicore lockout victim so the filesystem's flash writes
   (`flash_safe_execute()`) can safely pause it during flash erase/program.
-  Ready queues, the heap and the event-waiter pool each have a dedicated hardware
-  spinlock; mutexes, semaphores, event flags and message queues share a small striped
-  pool of hardware locks; VFS and filesystem operations are serialised by mutexes.
+  Ready queues, the heap and the thread and process tables each have a dedicated hardware
+  spinlock; mutexes, semaphores, event flags and message queues keep their lock in RAM
+  and share two hardware locks to change it; VFS and filesystem operations are serialised by mutexes.
   See [locking.md](locking.md).
 - On RP2350 (Cortex-M33) the hardware FPU is present. picoOS saves/restores
   `EXC_RETURN` per-thread in `tcb_t.exc_return` so the correct exception frame size
@@ -449,8 +449,7 @@ The ring costs 5 KB of static RAM.
 Include: `src/kernel/sync.h`
 
 All blocking primitives (mutex, semaphore, event flags, message queue) are
-SMP-safe: each contains an embedded `spinlock_t` that points at one of a small
-pool of SIO hardware spinlocks (`prim_pool`, chosen from the object's address).
+SMP-safe: each contains an embedded `spinlock_t`, whose state is a word in RAM.
 You can create as many of them as you like without using up hardware locks.
 While the lock is held, interrupts are disabled on the local core only.
 Waiters block in the scheduler; they do not spin. See [locking.md](locking.md).
@@ -468,32 +467,29 @@ application code should use a mutex or semaphore instead.
 
 ```c
 spinlock_t s;
-spinlock_init(&s);        // claims a dedicated hardware spinlock (IDs 24-31)
+spinlock_init(&s);        // never fails
 
-// IRQ-aware pair (preferred — saves and restores interrupt state)
 uint32_t saved = spinlock_irq_acquire(&s);
 // ... critical section ...
 spinlock_irq_release(&s, saved);
-
-// Plain pair (use only when the caller already has IRQs disabled)
-spinlock_acquire(&s);
-spinlock_release(&s);
 ```
 
 `spinlock_irq_acquire` disables IRQs and acquires the lock; the saved IRQ state
 is returned and must be passed back to `spinlock_irq_release`.
 
-**Avoid `spinlock_init()` in applications.**  Each call claims one of only 8
-claimable hardware spinlocks, several of which the kernel already uses, and it
-panics when none are left.  Use a `kmutex_t` instead — it costs no hardware lock.
-The plain `spinlock_acquire`/`spinlock_release` pair has no callers in the kernel
-and is only safe if no interrupt handler on the same core takes the same lock.
+You can create as many spinlocks as you like. The first few get one of the 8 claimable
+hardware spinlocks each, and keep it for good; the others are a word in RAM and a little
+slower. Different spinlocks may be held inside each other, if everybody takes them in the same
+order. Taking one you already hold never returns.
 
+**Prefer a `kmutex_t`.** While a spinlock is held, interrupts are off on this core and the
+other core spins if it wants the lock too. Use one only to share a few words with the other
+core or an interrupt handler, for a few microseconds, and never sleep or print meanwhile.
 
-A core waits for a spinlock for as long as it takes.  The `PICOOS_LOCK_DEBUG` build does
-not change that: its timeout (`PICOOS_LOCK_TIMEOUT_MS`, default 5 000 ms) is for threads
-blocked on the primitives below.  When one waits longer, `lock_deadlock_panic()` reports
-who waits, where, and who holds the lock, and stops the system.
+A core waits for a spinlock for as long as it takes.  In a `PICOOS_LOCK_DEBUG` build,
+`lock_deadlock_panic()` reports who waits, where, and who holds the lock, and stops the
+system, after `PICOOS_LOCK_TIMEOUT_MS` (default 5 000 ms).  That is for the primitives below
+and for spinlocks without a hardware lock of their own.
 
 ### 4.1 Mutex (non-recursive)
 
@@ -1540,7 +1536,7 @@ Choose it with `task_create_thread_on()`, or set your own with
 
 | Type | Init | Blocking operations | Non-blocking |
 |------|------|---------------------|--------------|
-| `spinlock_t` | `spinlock_init(&s)` | `spinlock_irq_acquire/release`, `spinlock_acquire/release` | — |
+| `spinlock_t` | `spinlock_init(&s)` | `spinlock_irq_acquire/release` | — |
 | `kmutex_t` | `kmutex_init(&m)` | `kmutex_lock(&m)`, `kmutex_unlock(&m)` | `kmutex_trylock(&m)` |
 | `ksemaphore_t` | `ksemaphore_init(&s, n)` | `ksemaphore_wait(&s)`, `ksemaphore_signal(&s)` | — |
 | `event_flags_t` | `event_flags_init(&e)` | `event_flags_set/clear/wait` | — |

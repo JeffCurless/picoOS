@@ -84,9 +84,9 @@ Cortex-M0+ has no LDREX/STREX).  A spinlock disables interrupts on the local cor
 only, for as long as it is held:
 
 * dedicated hardware spinlocks guard the scheduler ready queues, the kernel heap
-  allocator and the event-waiter pool
-* mutexes, semaphores, event flags and message queues share a 4-entry striped pool
-  of hardware locks (`prim_pool`), so any number of them can exist
+  allocator and the thread and process tables
+* mutexes, semaphores, event flags and message queues have their lock in RAM, and
+  share two hardware locks (`prim_pool`) to change it, so any number of them can exist
 * kernel mutexes serialise VFS and filesystem operations
 
 [locking.md](locking.md) describes the design and the hardware-lock budget in detail.

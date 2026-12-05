@@ -69,9 +69,9 @@ static void test_spinlock_acquire_sets_lock(void)
 {
     BEGIN_TEST(spinlock_acquire_sets_lock_to_1);
     spinlock_t s = {0};
-    spinlock_acquire(&s);
+    uint32_t saved = spinlock_irq_acquire(&s);
     CHECK(s.lock == 1u, "lock must be 1 after acquire");
-    spinlock_release(&s);
+    spinlock_irq_release(&s, saved);
     END_TEST();
 }
 
@@ -79,8 +79,8 @@ static void test_spinlock_release_clears_lock(void)
 {
     BEGIN_TEST(spinlock_release_clears_lock_to_0);
     spinlock_t s = {0};
-    spinlock_acquire(&s);
-    spinlock_release(&s);
+    uint32_t saved = spinlock_irq_acquire(&s);
+    spinlock_irq_release(&s, saved);
     CHECK(s.lock == 0u, "lock must be 0 after release");
     END_TEST();
 }
@@ -100,11 +100,11 @@ static void test_spinlock_reacquire_after_release(void)
 {
     BEGIN_TEST(spinlock_reacquire_after_release);
     spinlock_t s = {0};
-    spinlock_acquire(&s);
-    spinlock_release(&s);
-    spinlock_acquire(&s);
+    uint32_t saved = spinlock_irq_acquire(&s);
+    spinlock_irq_release(&s, saved);
+    saved = spinlock_irq_acquire(&s);
     CHECK(s.lock == 1u, "lock must be 1 on second acquire");
-    spinlock_release(&s);
+    spinlock_irq_release(&s, saved);
     END_TEST();
 }
 
@@ -848,6 +848,14 @@ static void test_kill_of_a_reused_tcb(void)
     END_TEST();
 }
 
+static jmp_buf kb_left_wait;
+
+/* Leave a blocked event_flags_wait() with the thread still on the list. */
+static void leave_event_wait_hook(void)
+{
+    longjmp(kb_left_wait, 1);
+}
+
 static void kill_blocked_event_hook(void)
 {
     tcb_t *self    = (tcb_t *)current_tcb[0];
@@ -868,6 +876,43 @@ static void test_kill_blocked_event_waiter(void)
     CHECK(kb_was_listed,   "the blocked thread is on the event-flags list");
     CHECK(kb_result == KILL_FREE, "sync_kill hands it back to be freed");
     CHECK(kb_list_empty,   "it is unlinked from the event-flags waiter list");
+    END_TEST();
+}
+
+/* #13: each waiter keeps its own condition.  Four threads block one after the
+ * other, as the mock's current thread. */
+static void test_event_waiters_have_their_own_condition(void)
+{
+    BEGIN_TEST(event_flags_set_wakes_only_waiters_whose_condition_is_met);
+    static const struct { uint32_t mask; bool all; } waits[4] = {
+        { 0x1u, false }, { 0x6u, true }, { 0x6u, false }, { 0x8u, true },
+    };
+    tcb_t  t[4];
+    tcb_t *real = (tcb_t *)current_tcb[0];
+    memset(t, 0, sizeof(t));
+    event_flags_init(&kb_ev);
+
+    for (int i = 0; i < 4; i++) {
+        current_tcb[0]  = &t[i];
+        mock_yield_hook = leave_event_wait_hook;
+        if (setjmp(kb_left_wait) == 0) {
+            (void)event_flags_wait(&kb_ev, waits[i].mask, waits[i].all);
+            CHECK(false, "the thread must block");
+        }
+    }
+    current_tcb[0] = real;
+
+    event_flags_set(&kb_ev, 0x2u);
+    CHECK(t[2].state == THREAD_READY, "any of two flags is enough for the third");
+    CHECK(t[0].state == THREAD_BLOCKED && t[1].state == THREAD_BLOCKED &&
+          t[3].state == THREAD_BLOCKED, "the others still wait");
+    CHECK(kb_ev.waiters == &t[0] && t[0].wait_next == &t[1] && t[1].wait_next == &t[3],
+          "and are still listed in order");
+    event_flags_set(&kb_ev, 0x4u);
+    CHECK(t[1].state == THREAD_READY && t[0].state == THREAD_BLOCKED, "now both flags are set");
+    event_flags_set(&kb_ev, 0x9u);
+    CHECK(t[0].state == THREAD_READY && t[3].state == THREAD_READY, "one call wakes two");
+    CHECK(kb_ev.waiters == NULL && t[3].wait_lock == NULL, "nobody is left on the list");
     END_TEST();
 }
 
@@ -930,6 +975,7 @@ int main(void)
     test_kill_blocked_semaphore_waiter();
     test_kill_blocked_event_waiter();
     test_kill_of_a_reused_tcb();
+    test_event_waiters_have_their_own_condition();
     test_kill_unblocked_thread_not_unlinked();
 
 #ifdef PICOOS_LOCK_DEBUG

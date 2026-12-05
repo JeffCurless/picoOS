@@ -161,6 +161,8 @@ typedef struct tcb {
                                      * on none.  Written under that lock
                                      * (sync.c).  A kill uses them to unlink
                                      * a blocked thread and free it at once. */
+    uint32_t        wait_mask;      /* What an event-flags waiter waits for: */
+    bool            wait_for_all;   /* all of these flags, or any of them    */
 
 #ifdef PICOOS_LOCK_DEBUG
     /* -----------------------------------------------------------------------

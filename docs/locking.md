@@ -1,25 +1,24 @@
 # picoOS Locking Mechanisms
 
-As of 2026-10-02 (commit 02ea2b3)
+As of 0.6.9 (2026-12-04)
 
 ## Overview
 
-picoOS locks in two layers: a few RP2040 hardware spinlocks give short, cross-core atomic sections, and every blocking primitive (mutex, semaphore, event flags, message queue) is a plain memory structure guarded by one of those hardware locks. As of commit 02ea2b3, the blocking primitives no longer claim a hardware spinlock each. They share a pool of 4 striped hardware locks, so there is no limit on how many of them can be created.
+picoOS locks in two layers: a few hardware spinlocks give short, cross-core atomic sections, and every blocking primitive (mutex, semaphore, event flags, message queue) is a plain memory structure guarded by a kernel spinlock.
 
-The one remaining exhaustion path is `spinlock_init()` itself. Each call claims a new hardware lock from the SDK's 8-slot claim-free range and panics when that range is empty.
+There are only a few hardware spinlocks, so only the three hottest locks in the kernel own one. All the others keep their state in a word in RAM, and share two hardware spinlocks that are held just long enough to change such a word. So there is no limit on how many primitives or spinlocks can be created.
 
 | Layer | Type | Where | Holds a HW spinlock? | Blocks or spins |
 | --- | --- | --- | --- | --- |
 | Hardware | `spin_lock_t` (SIO register) | RP2040 silicon | is one | spins |
-| Kernel spinlock | `spinlock_t` | `src/kernel/sync.c:190` | dedicated (claimed) or aliased to a stripe | spins, IRQs off |
-| Scheduler lock | `sched_lock` | `src/kernel/sched.c:97` | dedicated | spins |
-| Heap lock | `heap_lock` | `src/kernel/mem.c:60` | dedicated | spins |
+| Kernel spinlock | `spinlock_t` | `src/kernel/sync.c` | dedicated, or shared when none is left | spins, IRQs off |
+| Scheduler lock | `sched_lock` | `src/kernel/sched.c` | dedicated | spins |
+| Heap lock | `heap_lock` | `src/kernel/mem.c` | dedicated | spins |
 | Task pools | `task_lock` | `src/kernel/task.c` | dedicated | spins |
-| Event waiter pool | `event_pool_lock` | `src/kernel/sync.c:80` | dedicated | spins |
-| Mutex | `kmutex_t` | `src/kernel/sync.c:351` | stripe from `prim_pool` | blocks |
-| Semaphore | `ksemaphore_t` | `src/kernel/sync.c:451` | stripe from `prim_pool` | blocks |
-| Event flags | `event_flags_t` | `src/kernel/sync.c:583` | stripe from `prim_pool` | blocks |
-| Message queue | `mqueue_t` | `src/kernel/sync.c:721` | stripe from `prim_pool` | blocks |
+| Mutex | `kmutex_t` | `src/kernel/sync.c` | shared | blocks |
+| Semaphore | `ksemaphore_t` | `src/kernel/sync.c` | shared | blocks |
+| Event flags | `event_flags_t` | `src/kernel/sync.c` | shared | blocks |
+| Message queue | `mqueue_t` | `src/kernel/sync.c` | shared | blocks |
 
 ## RP2040 hardware spinlocks
 
@@ -35,140 +34,86 @@ The RP2040 SIO block has 32 spinlock registers, and only 8 of them can be handed
 | 0–13 | Reserved for the SDK (IRQ, timer, claim bitmap, etc.) | No, not ours |
 | 14–15 | `PICO_SPINLOCK_ID_OS1/OS2`, reserved for an OS | No: picoOS claims both for `prim_pool[0..1]` |
 | 16–23 | SDK striped pool for `mutex_init`, `sem_init`, `critical_section_init` (lwIP, BTstack, async_context) | No: shared, never claimed |
-| 24–31 | Claim-free range for `spin_lock_claim_unused()` | **Yes**: 8 slots, panics when empty |
+| 24–31 | Claim-free range for `spin_lock_claim_unused()` | Yes: 8 slots. `spinlock_init()` then makes a shared lock |
 
-picoOS currently takes 6 of the 8 claim-free slots: `heap_lock`, `sched_lock`, `event_pool_lock`, `task_lock` and `prim_pool[2..3]`. The remaining 2 are shared with anything else in the build that calls `spin_lock_claim_unused()`. The shell `info` command shows the live count through `sync_spinlock_report()`.
+picoOS takes 3 of the 8 claim-free slots: `heap_lock`, `sched_lock` and `task_lock`. The SDK and the WiFi driver claim some as well: on a Pico W 5 of the 8 are in use. (Before 0.6.9 all 8 were, and the first `spinlock_init()` of an app halted the board.) The shell `info` command shows the live count through `sync_spinlock_report()`.
 
 ## Kernel spinlock (`spinlock_t`)
 
-`spinlock_t` is a thin wrapper around one hardware lock pointer (`hw`) plus a software word (`lock`) used only before a hardware lock is attached. It has two modes, picked by whether `hw` is NULL.
+A `spinlock_t` has a hardware lock pointer (`hw`), a word (`lock`) and a flag (`shared`). There are two kinds, which work the same for the caller:
 
-| Call | `hw != NULL` (normal) | `hw == NULL` (early boot fallback) |
+| | Dedicated | Shared |
 | --- | --- | --- |
-| `spinlock_irq_acquire()` | `spin_lock_blocking(hw)`: IRQs off, spin on the register, return saved IRQ state | IRQs off, spin on `lock`, set it to 1 |
-| `spinlock_irq_release()` | `spin_unlock(hw, saved)`: write the register, restore IRQs | clear `lock`, restore IRQs |
-| `spinlock_acquire()` | spin on `*hw` with IRQs untouched, then `dmb` | spin on `lock` (single core only) |
-| `spinlock_release()` | `spin_unlock_unsafe(hw)` | clear `lock` |
+| Hardware lock | its own | one of the two in `prim_pool[]`, picked from the object's address: `(addr >> 4) % 2` |
+| The lock is | the hardware lock | the word `lock`: 1 = held |
+| `spinlock_irq_acquire()` | IRQs off, spin on the register | IRQs off, take the hardware lock, test and set the word, release the hardware lock. If the word was set, IRQs back on, wait until it looks free, try again |
+| `spinlock_irq_release()` | write the register, restore IRQs | memory barrier, clear the word, restore IRQs |
+| Made by | `spinlock_init()` while a claim-free slot is left | `spinlock_init()` after that, and every primitive's `*_init()` |
 
-There are three ways a `spinlock_t` gets its `hw` pointer:
+The rule that makes sharing safe: **the shared hardware lock is never held while waiting.** It is held for a few instructions, and nothing else is taken meanwhile. So a core that holds one shared lock can take another, even if both use the same hardware lock.
 
-1. `spinlock_init()` (`sync.c:190`) claims a fresh lock with `spin_lock_claim_unused(true)`. This is the call that can exhaust the 24–31 range.
-2. `claim_spinlock_by_id()` (`sync.c:97`) claims a fixed ID. Used only for OS1/OS2.
-3. `prim_pool_assign()` (`sync.c:117`) copies the `hw` pointer of a pool stripe. Nothing new is claimed.
+A `spinlock_t` that was never initialised has `hw == NULL`. It turns IRQs off and sets the word, which is enough as long as only one core runs.
 
-Every kernel path uses the IRQ variant. That matters because PendSV (the context switch) is an interrupt: with IRQs off, the current thread cannot be switched out while it holds a hardware lock, so the other core never waits on a lock whose owner is asleep.
+The price, measured on a Pico W: locking and unlocking a free `kmutex_t` takes 3.6 µs instead of 2.8.
 
-Lock order, from `sched.c:90`: a primitive's stripe first, then `event_pool_lock`, then `sched_lock`, then `heap_lock`. No path takes them in reverse. `task_lock` (TCB/PCB pools, `next_tid`, PID ranges) nests inside `sched_lock`, because `task_free_thread()` runs from `sched_next_thread()` and `sched_unblock()`, and it is a leaf: `task.c` calls `kmalloc` and `kfree` only outside it. `task_create_thread_on()` takes `sched_lock` and then `task_lock`, so that a new thread becomes visible and ready to run in one step (about 4 µs on RP2040) and a kill never finds it half made.
+IRQs stay off while a lock is held. That matters because PendSV (the context switch) is an interrupt: with IRQs off, the current thread cannot be switched out while it holds a lock, so the other core never waits on a lock whose owner is asleep.
+
+Lock order: a primitive's lock first, then `sched_lock`, then `heap_lock`. No path takes them in reverse. `task_lock` (TCB/PCB pools, `next_tid`, PID ranges) nests inside `sched_lock`, because `task_free_thread()` runs from `sched_next_thread()` and `sched_unblock()`, and it is a leaf: `task.c` calls `kmalloc` and `kfree` only outside it. `task_create_thread_on()` takes `sched_lock` and then `task_lock`, so that a new thread becomes visible and ready to run in one step (about 4 µs on RP2040) and a kill never finds it half made.
 
 ## Blocking primitives
 
-All four blocking primitives follow the same pattern: the hardware lock guards a few words of state for a few dozen cycles, and a thread that must wait is parked on a FIFO waiter list instead of spinning. The waiter list is threaded through `tcb_t.next`, which is safe because a BLOCKED thread is not on any ready queue.
+All four blocking primitives follow the same pattern: the spinlock guards a few words of state for a few dozen cycles, and a thread that must wait is parked on a FIFO waiter list instead of spinning. The waiter list is threaded through `tcb_t.wait_next`.
 
 The wait path, shared by `kmutex_lock`, `ksemaphore_wait`, `event_flags_wait`, `mqueue_send` and `mqueue_recv`:
 
-1. `spinlock_irq_acquire(&obj->spin)`: IRQs off, stripe held.
+1. `spinlock_irq_acquire(&obj->spin)`: IRQs off, lock held.
 2. Test the condition (owner free, count > 0, flags match, queue not full/empty). If it holds, update state, release, return.
 3. Otherwise `waiter_enqueue()` the current TCB.
 4. `sched_block()`: take `sched_lock`, set BLOCKED, remove from the ready queue.
-5. `spinlock_irq_release()`: stripe released, IRQs back on.
+5. `spinlock_irq_release()`: lock released, IRQs back on.
 6. `sched_yield()`: pend PendSV; the context switch happens here.
 7. When woken, loop back to step 1 and re-test. Wakeups are hints, not hand-offs.
 
-The wake path (`kmutex_unlock`, `ksemaphore_signal`, `event_flags_set`, the other side of a queue) takes the same stripe, changes state, `waiter_dequeue()`s the first waiter and calls `sched_unblock()`, which sets it READY and appends it to its ready queue.
+The wake path (`kmutex_unlock`, `ksemaphore_signal`, `event_flags_set`, the other side of a queue) takes the same lock, changes state, `waiter_dequeue()`s the first waiter and calls `sched_unblock()`, which sets it READY and appends it to its ready queue.
 
 | Primitive | State under the lock | Waiter lists | Notes |
 | --- | --- | --- | --- |
 | `kmutex_t` | `owner_tid`, `count` | 1 | Non-recursive; unlock does not check the caller is the owner; no priority inheritance; a woken waiter can lose the race to a new caller |
 | `ksemaphore_t` | `count` | 1 | Count never goes negative here, despite the header comment saying it does |
-| `event_flags_t` | `flags` | 1, plus a global `event_waiter_pool[MAX_THREADS]` holding each waiter's mask | `event_flags_set` nests `event_pool_lock` inside the stripe and wakes every satisfied waiter |
+| `event_flags_t` | `flags` | 1; what each waiter waits for is in its TCB (`wait_mask`, `wait_for_all`) | `event_flags_set` wakes every satisfied waiter |
 | `mqueue_t` | ring of 16 × 64 B, `head`, `tail`, `count` | 2 (senders, receivers) | `memcpy` of up to 64 B runs with IRQs off; `try_` variants never block |
 
 CLAUDE.md lists pipes and ring buffers under sync, but there is no pipe type in `sync.h` today.
 
-## Spinlock sharing and the exhaustion problem
+## How the sharing came about
 
-The kernel can no longer exhaust hardware spinlocks on its own; only a direct `spinlock_init()` call from application or driver code still can. The fix arrived in three steps.
-
-| Commit | Change | Effect |
+| Version | Design | Problem |
 | --- | --- | --- |
-| 02ea2b3 | All four primitive types draw from `prim_pool[4]`; stripes 0–1 use OS1/OS2 | Unlimited mutexes, semaphores, event flags and queues |
-| aa38e26 | Semaphores, event flags and queues share one HW lock | Fixed the halt, but each `kmutex_t` still claimed its own |
-| 9a4ac10 | Each primitive claims its own HW lock | A handful of objects panics `spin_lock_claim_unused(true)` and halts silently |
-
-A primitive's stripe is chosen from its address: `idx = (addr >> 4) % 4` (`sync.c:119`). No counter or lock is needed to pick it, and objects spread across stripes. Two unrelated objects on the same stripe only contend for the few cycles their state updates take.
+| 9a4ac10 | Each primitive claims its own hardware lock | A handful of objects halts the system |
+| aa38e26 | Semaphores, event flags and queues share one | Each `kmutex_t` still claimed its own |
+| 02ea2b3 | All primitives share four, held like dedicated ones | Holding two primitives' locks at once could make a core wait for itself with IRQs off, and `spinlock_init()` still panicked when the 8 were gone |
+| 0.6.9 | The lock is a word in RAM; two hardware locks are held only to change it | |
 
 ```
- Blocking primitives          prim_pool[4]          RP2040 HW spinlock IDs
- (any number of objects,
-  no HW lock each)
- +----------------+         +------------+        +-----------------------------+
- | kmutex_t       |         | stripe 0   |------->| OS1, ID 14 (never exhausts) |
- | ksemaphore_t   |  addr   | stripe 1   |------->| OS2, ID 15 (never exhausts) |
- | event_flags_t  |-------->| stripe 2   |---+    +-----------------------------+
- | mqueue_t       |  hash   | stripe 3   |-+ |    | Claim-free IDs 24-31: 8     |
- +----------------+         +------------+ | +--->|   prim_pool[2]   heap_lock  |
-                                           +----->|   prim_pool[3]   sched_lock |
-                                                  |   event_pool_lock  3 free   |
-                                                  +-----------------------------+
-                                                                ^
-       spinlock_init()  -- each call takes a free slot ---------+
-       (public in sync.h; panics when no slot is left)
+ Shared locks (any number)        prim_pool[2]         RP2040 HW spinlock IDs
+ +----------------------+        +------------+       +------------------------------+
+ | kmutex_t             |        |            |       | OS1, ID 14                   |
+ | ksemaphore_t         |  addr  | 0          |------>| OS2, ID 15                   |
+ | event_flags_t        |------->| 1          |------>+------------------------------+
+ | mqueue_t             |  hash  |            |       | Claim-free IDs 24-31         |
+ | spinlock_init() when |        +------------+       |   heap_lock  sched_lock      |
+ |   no ID is left      |     held only to change     |   task_lock                  |
+ +----------------------+     the word in the object  |   SDK and WiFi driver        |
+                                                      |   the next spinlock_init()   |
+                                                      +------------------------------+
 ```
 
-Only the `spinlock_init()` path can fail: every primitive lands on one of 4 stripes, while each direct `spinlock_init()` call consumes one of the 3 remaining claim-free slots.
+Two things a shared lock does not do:
 
-Two consequences of sharing to keep in mind:
+- **It is not recursive.** Taking a spinlock you already hold never returns. For a shared lock, a `PICOOS_LOCK_DEBUG` build reports it after `PICOOS_LOCK_TIMEOUT_MS`.
+- **It is not fair.** Nothing serves the waiting cores in order. With two cores and sections of a few microseconds that does not matter; a ticket lock would fix it.
 
-- **Never hold two primitives' stripes at once.** If object A and object B map to the same stripe, taking B's lock while holding A's reads a register this core already owns, and the core spins forever with IRQs off. No current code nests two primitive locks, but nothing prevents a future change from doing so.
-- **`spinlock_init()` is still public.** It is declared in `sync.h`, and each call claims a new lock from IDs 24–31. An application that creates its own `spinlock_t` for each object it protects will reach the 8-slot limit and halt, which is the gap the proposal below targets.
-
-## Proposal: an application spinlock backed by memory words
-
-The idea is sound and worth building. It closes the last exhaustion path, and done right it also removes the same-stripe nesting deadlock. It is the spinning counterpart of what `prim_pool` already does for the blocking primitives: the lock state lives in RAM, and a hardware lock only makes the test-and-set on that RAM atomic across cores.
-
-The key rule is to hold the hardware lock only long enough to test and set the word, never while waiting. A waiter that cannot get the word releases the stripe and tries again. Because no core ever holds a stripe while waiting for another lock, two application locks on the same stripe can be nested safely.
-
-```c
-typedef struct {
-    spin_lock_t      *hw;     /* stripe, from prim_pool_assign() */
-    volatile int32_t  owner;  /* -1 = free, else (core << 16) | tid */
-} aspinlock_t;
-
-uint32_t aspin_lock(aspinlock_t *l)
-{
-    int32_t me = ((int32_t)get_core_num() << 16) | (int32_t)CURRENT_TCB->tid;
-    for (;;) {
-        uint32_t irq = spin_lock_blocking(l->hw);   /* IRQs off, stripe held */
-        if (l->owner == -1) {
-            l->owner = me;
-            spin_unlock_unsafe(l->hw);              /* drop stripe, keep IRQs off */
-            return irq;
-        }
-        if (l->owner == me) panic("aspin: recursive lock");
-        spin_unlock(l->hw, irq);                    /* drop stripe, IRQs back on */
-        while (l->owner != -1) tight_loop_contents(); /* spin on RAM, no HW lock */
-    }
-}
-
-void aspin_unlock(aspinlock_t *l, uint32_t irq)
-{
-    __dmb();
-    l->owner = -1;              /* aligned 32-bit store is atomic */
-    restore_interrupts(irq);
-}
-```
-
-Design choices to settle:
-
-- **Embed the word in the object, not in a global array.** A fixed array just moves the limit from 8 to N. With the word inside `aspinlock_t`, there is no limit. If you do want a handle table (for example, for syscalls), size it generously and return an error when it is full instead of panicking.
-- **Keep IRQs off while the lock is held.** If the holder is preempted, another thread on the same core spins for a whole 5–20 ms time slice. If an ISR on the same core takes the lock, the core deadlocks. Between retries, IRQs come back on so USB and SysTick keep running.
-- **Store the owner, not just a flag.** A recursive acquire then panics with a message instead of hanging silently, and an unlock from the wrong thread can be caught.
-- **Consider a ticket lock.** Two words (`next`, `serving`): increment `next` under the stripe, then spin until `serving` matches. Waiters are served in order, so one core cannot starve the other.
-- **Keep hot kernel locks dedicated.** `sched_lock` and `heap_lock` should stay on their own hardware locks; the extra stripe round-trip is not worth it there.
-
-Cost: an uncontended acquire adds one stripe acquire/release and a load and store over a raw hardware spinlock. That is roughly tens of cycles, an estimate not yet measured on hardware. Under contention, the waiter spins on RAM instead of the SIO register, which is about the same cost.
-
-A cheap first step that delivers the "slow down rather than crash" goal: make `spinlock_init()` call `spin_lock_claim_unused(false)`, and when it returns -1, fall back to the pooled memory-word lock instead of panicking.
+`run hwtest locks` checks both kinds on the hardware.
 
 ## lwIP and the CYW43 driver (`wifi_lwip_begin`)
 
@@ -221,7 +166,7 @@ Both locks are needed because the async-context lock is a recursive mutex owned 
 
 Waking up: `*_scan_wait()` waits on `CONT_EV_READY | CONT_EV_STOP`, then, under the kmutex, clears `READY` *before* it calls `take`. A publish that lands after the take sets the flag again, so no window is missed. A wake-up that finds nothing fresh just waits again.
 
-Killing a subscriber thread while it holds `g_cont_lock` (a few instructions inside `*_scan_wait()`) is safe. A kill never frees a thread that holds a `kmutex_t`: `sched_kill()` sets `kill_pending` when the thread's `mutex_depth` is non-zero, and the thread dies in its last `kmutex_unlock()` (`sched_kill_point()`, which takes `sched_lock` only after the mutex's own stripe is released, so no lock nests). The same rule protects `fs_mutex` and the VFS lock.
+Killing a subscriber thread while it holds `g_cont_lock` (a few instructions inside `*_scan_wait()`) is safe. A kill never frees a thread that holds a `kmutex_t`: `sched_kill()` sets `kill_pending` when the thread's `mutex_depth` is non-zero, and the thread dies in its last `kmutex_unlock()` (`sched_kill_point()`, which takes `sched_lock` only after the mutex's own lock is released, so no lock nests). The same rule protects `fs_mutex` and the VFS lock.
 
 ## Review findings and recommendations
 
@@ -230,18 +175,18 @@ The most serious finding was an SMP race in the block/wake path (fixed 2026-10-0
 | # | Finding | Location | Severity | Suggested fix |
 | --- | --- | --- | --- | --- |
 | 1 | ~~Woken thread can be scheduled on the other core before it has switched out~~ | `sync.c` wait loops, `sched_next_thread()` | Fixed 2026-10-05 | `sched_next_thread()` skips `t == current_tcb[other core]`; `current_tcb[]` is set under `sched_lock` |
-| 2 | `event_waiter_alloc()` return value ignored; if the pool is full the waiter has mask 0 and is never woken | `sync.c:668` | Medium | Check for -1 and fail or panic with a message |
-| 3 | Nesting two primitives that share a stripe deadlocks with IRQs off | `prim_pool_assign`, `sync.c:117` | Medium (latent) | The memory-word design above, or a debug-build check that the stripe is not already held by this core |
-| 4 | `spinlock_init()` still panics when IDs 24–31 are gone | `sync.c:192` | Medium | Claim with `false` and fall back to a pooled memory-word lock |
+| 2 | ~~`event_waiter_alloc()` return value ignored; if the pool is full the waiter has mask 0 and is never woken~~ | `sync.c` | Fixed in 0.6.9 | Each waiter's mask is in its TCB; the pool is gone |
+| 3 | ~~Nesting two primitives that share a hardware lock deadlocks with IRQs off~~ | `sync.c` | Fixed in 0.6.9 | The lock is a word in RAM |
+| 4 | ~~`spinlock_init()` still panics when IDs 24–31 are gone~~ | `sync.c` | Fixed in 0.6.9 | Falls back to a shared lock |
 | 5 | `kmutex_unlock()` does not check the caller owns the mutex; a recursive lock blocks forever | `sync.c:387`, `sync.c:364` | Low (teaching point) | Compare `owner_tid` with the caller; panic or return an error |
-| 6 | `mqueue` copies up to 64 B with IRQs off and a stripe held | `sync.c:740` | Low | Acceptable at 64 B; note it as a latency teaching point |
+| 6 | `mqueue` copies up to 64 B with IRQs off and the lock held | `sync.c:740` | Low | Acceptable at 64 B; note it as a latency teaching point |
 | 7 | ~~Stale comments: sync.h says atomicity comes from IRQ disable or LDREX; the semaphore header says count goes negative; the `spinlock_init` comment sits above `sync_init`~~ | `sync.h` | Fixed 2026-10-02 | Comments now describe the hardware-lock design |
-| 8 | `spinlock_acquire()` / `spinlock_release()` (no IRQ change) have no callers | `sync.c:263` | Low | Remove them, or document that IRQ handlers on the same core must never take the same lock |
+| 8 | ~~`spinlock_acquire()` / `spinlock_release()` (no IRQ change) have no callers~~ | `sync.c` | Fixed in 0.6.9 | Removed. They read the hardware register directly, which is wrong on RP2350, where the SDK uses locks in RAM |
 
 Suggested order of work:
 
 - [x] Fix finding 1 (2026-10-05); a stress test (two cores, one mutex, many lock/unlock cycles, `PICOOS_LOCK_DEBUG` on) is still worth running on hardware
-- [ ] Make `spinlock_init()` fall back instead of panicking (finding 4)
-- [ ] Add `aspinlock_t` with the owner word inside the object and expose it to applications
-- [ ] Fix the ignored `event_waiter_alloc()` result (finding 2)
+- [x] Make `spinlock_init()` fall back instead of panicking (finding 4)
+- [x] A spinlock with its word inside the object, for applications: `spinlock_t` itself
+- [x] Fix the ignored `event_waiter_alloc()` result (finding 2)
 - [x] Clean up the stale comments (finding 7)

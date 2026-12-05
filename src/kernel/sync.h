@@ -28,8 +28,8 @@
  * When any blocking lock call waits longer than PICOOS_LOCK_TIMEOUT_MS,
  * lock_deadlock_panic() prints the lock type, waiting thread TID/file/line,
  * and known holder info, then halts the system.  Waiting for a spinlock is
- * only timed for one that has no hardware lock (hw == NULL); on a hardware
- * spinlock a core spins for ever, with or without this option.
+ * timed too, except for one with a hardware spinlock of its own: there a core
+ * spins for ever, with or without this option.
  * ------------------------------------------------------------------------- */
 #ifdef PICOOS_LOCK_DEBUG
 #  ifndef PICOOS_LOCK_TIMEOUT_MS
@@ -40,36 +40,26 @@
 /* -------------------------------------------------------------------------
  * Spinlock
  *
- * Two variants are provided:
- *
  *   spinlock_irq_acquire / spinlock_irq_release
  *     Saves the current interrupt state, disables interrupts, and acquires
  *     the lock.  The saved state is returned and must be passed back to
  *     spinlock_irq_release so the interrupt state is correctly restored.
- *     Use this variant whenever the critical section calls scheduler
- *     primitives (sched_block, sched_yield, etc.) that must not be
- *     preempted by PendSV between a state write and a queue operation.
+ *     Interrupts are off on this core while the lock is held: keep it short,
+ *     and never wait, print or yield meanwhile.
  *
- *   spinlock_acquire / spinlock_release
- *     Acquires and releases the lock without touching interrupt state.
- *     Use only when the caller already manages interrupts (e.g. IRQs are
- *     already disabled) or the critical section contains no scheduler calls.
- *     An IRQ handler on the same core must never take a lock held this way,
- *     or the core deadlocks.  Currently no kernel code uses this pair.
- *
- * Atomicity: Cortex-M0+ has no LDREX/STREX, so cross-core atomicity comes
- * from the RP2040's SIO hardware spinlock registers (`hw`).  Before a
- * hardware lock is attached (hw == NULL, early single-core boot) the
- * software `lock` word plus interrupt disable is used instead.
- *
- * Hardware spinlocks are scarce: only 8 (IDs 24-31) can be claimed on
- * demand, and spinlock_init() panics when they run out.  Kernel code should
- * claim one only for hot, dedicated locks (sched_lock, heap_lock).  See
- * docs/locking.md for the full allocation picture.
+ * Create as many as you like.  spinlock_init() gives a lock a hardware spinlock
+ * of its own while there are any: only 8 (IDs 24-31) can be claimed, and
+ * the kernel, the SDK and the WiFi driver need most of them.  After that it makes a
+ * shared one, whose state is the word `lock` in RAM; hardware spinlocks that
+ * all shared locks have in common are only used to change that word.  The
+ * two kinds work the same.  Different locks may be held inside each other, if
+ * everybody takes them in the same order.  Taking one you already hold never
+ * returns.  See docs/locking.md.
  * ------------------------------------------------------------------------- */
 typedef struct spinlock {   /* tag: task.h points at it (tcb_t.wait_lock) */
-    spin_lock_t      *hw;         /* RP2040 HW spinlock — SMP-safe; NULL until spinlock_init() */
-    volatile uint32_t lock;       /* software sentinel (fallback / lock-debug) */
+    spin_lock_t      *hw;         /* HW spinlock; NULL until spinlock_init()    */
+    volatile uint32_t lock;       /* 1 = held; not used by a dedicated lock     */
+    bool              shared;     /* hw is shared: only held to change `lock`   */
 #ifdef PICOOS_LOCK_DEBUG
     const char       *acq_file;   /* source file where the lock was last taken */
     int               acq_line;   /* source line where the lock was last taken */
@@ -87,21 +77,16 @@ void sync_init(void);
  * system-wide right now, and how many exist in that range in total.  See the
  * "HW spinlock budget" comment at the top of sync.c for the full picture of
  * how picoOS allocates its HW spinlocks and why this range is the one to
- * watch — exhausting it halts the system silently (commit aa38e26). */
+ * watch. */
 void sync_spinlock_report(uint32_t *used, uint32_t *total);
 
-/* Claim a free RP2040 hardware spinlock for SMP-safe use.  Must be called
- * once before the spinlock is first acquired on more than one core.  Each
- * call permanently consumes one of the 8 claim-free hardware spinlocks. */
+/* Must be called once before the spinlock is first used.  Never fails.  Takes
+ * one of the 8 claimable hardware spinlocks for good, if one is left. */
 void spinlock_init(spinlock_t *s);
 
 /* IRQ-aware pair — saves and restores interrupt enable state. */
 uint32_t spinlock_irq_acquire(spinlock_t *s);
 void     spinlock_irq_release(spinlock_t *s, uint32_t saved_irq);
-
-/* Plain pair — does not touch interrupt state. */
-void spinlock_acquire(spinlock_t *s);
-void spinlock_release(spinlock_t *s);
 
 /* -------------------------------------------------------------------------
  * Mutex

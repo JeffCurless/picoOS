@@ -12,7 +12,7 @@ entries are both, and say so.
 ## How this list works
 
 - **Numbers are permanent.** An issue keeps its number for life, and a number
-  is never reused. New issues take the next free number (**#57**).
+  is never reused. New issues take the next free number (**#58**).
 - **Severity:** *medium* means a user can hit it and it loses work or
   resources; *low* means narrow, cosmetic, or only reachable in unusual
   setups.
@@ -25,12 +25,12 @@ entries are both, and say so.
 
 | # | Severity | Area | Issue |
 |---|---|---|---|
-| 13 | Medium | sync | L2 ignored waiter-pool failure, L3 same-stripe nesting deadlock, L4 `spinlock_init` panic |
+| 57 | Medium | sched | RP2350: the context switch does not save the FPU registers, which can crash a core |
 | 45 | Medium | console | USB stops while a thread that is printing is starved by busy ones |
 | 51 | Low | RAM | `mem_report.py` overstates free SRAM by 8 KB; smaller RAM savings left |
 | 52 | Low | wifi | DHCP server gives away an address in use, and offers a declined one again |
 | 53 | Low | wifi | WiFi console: unfinished input passes to the next computer; a reset board is not noticed |
-| 20 | Low | sync | L5 no owner check in `kmutex_unlock`, L6 queue copy with IRQs off, L8 unused functions |
+| 20 | Low | sync | L5 no owner check in `kmutex_unlock`, L6 queue copy with IRQs off |
 | 22 | Low | kernel | Panic paths call `tud_task()` directly |
 | 28 | Low | kernel | `sched_next_thread` returns a stale thread when nothing is ready |
 | 29 | Low | kernel | The first thread on each core is never reaped if it returns |
@@ -43,22 +43,27 @@ entries are both, and say so.
 
 ## Medium
 
-### #13 — Locking findings L2, L3, L4
+### #57 — RP2350: the context switch does not save the FPU registers
 
-**Where:** `src/kernel/sync.c`; details in [locking.md](locking.md).
+**Where:** `isr_pendsv` in `src/kernel/sched_asm.S`.
 
-- **L2:** `event_flags_wait()` ignores the result of `event_waiter_alloc()`. If
-  the pool is full, the waiter has no mask entry, so `event_flags_set()`
-  treats its mask as 0 and it is never woken.
-- **L3 (latent):** two blocking primitives whose locks map to the same
-  hardware spinlock stripe (`prim_pool_assign()`) deadlock if one is taken
-  while the other is held: the core spins on a lock it already owns, with IRQs
-  off. No code does this today, but nothing prevents it.
-- **L4:** `spinlock_init()` calls `spin_lock_claim_unused(true)`, which panics
-  when the claim-free hardware spinlocks (IDs 24–31) run out.
+When a thread that has used the FPU is interrupted, the Cortex-M33 only reserves
+room for `s0`-`s15` on its stack. It writes them there later, when that core next
+uses the FPU ("lazy stacking"). PendSV never forces that write, so it can come
+after the thread has moved to the other core or has been freed, and then it
+overwrites a live stack. `s16`-`s31` are not saved at all.
 
-**Fix ideas:** see the locking review. Moving each waiter's mask into `tcb_t`
-removes the pool and fixes L2 (also part of #38).
+An app needs no floats to hit this: GCC uses an FPU register to clear two fields
+in `task_create_thread_on()`. Found on a Pimoroni Pico Plus 2 W with the
+`pico2w` Display Pack 2 kit: `run hwtest kill-new` stops core 1 with a HardFault,
+usually on the second run. 0.6.7, 0.6.8 and 0.6.9 all fail. 0.6.6 has the same code.
+RP2040 has no FPU and is not affected.
+
+**Fix:** when bit 4 of `EXC_RETURN` is 0, save `s16`-`s31` with `vstmdb` before
+`r4`-`r11`, and restore them after. This also forces the delayed write. Tried in a
+scratch build: `kill-new` passes 25 times in a row, and so does the whole
+hardware suite. It takes 64 more bytes of stack in a thread that uses the FPU.
+Still to do: a hardware test that checks float values across switches.
 
 ### #45 — USB stops while a thread that is printing is starved
 
@@ -132,16 +137,14 @@ Reproduced on the PC:
 - No test sends data over the WiFi console. `test_access_point` only starts and
   stops it.
 
-### #20 — Locking findings L5, L6, L8
+### #20 — Locking findings L5, L6
 
 **Where:** `src/kernel/sync.c`; details in [locking.md](locking.md).
 
 - **L5:** `kmutex_unlock()` does not check that the caller owns the mutex, so
   any thread can release it. A recursive `kmutex_lock()` blocks forever.
-- **L6:** `mqueue` copies up to 64 bytes with IRQs off and a stripe held (a
+- **L6:** `mqueue` copies up to 64 bytes with IRQs off and the lock held (a
   latency teaching point).
-- **L8:** `spinlock_acquire()` / `spinlock_release()` (the variants that leave
-  IRQs alone) have no callers.
 
 ### #22 — Panic paths call `tud_task()` directly
 
@@ -193,8 +196,6 @@ The build uses `-Os` since 0.5.0. Two measured savings remain:
 - `src/shell/shell.c`: `shell_run()` repeats `shell_readline()`; `fs write` and `fs append` each join their arguments.
 - `src/kernel/sync.c`: each of the five `*_dbg` variants copies its blocking
   loop (debug builds only).
-- The event-waiter pool could live in `tcb_t`, which removes
-  `event_pool_lock` (one hardware spinlock) and fixes L2 (#13).
 
 ### #40 — `scantest` keeps ~13 KB of static buffers
 
@@ -241,12 +242,13 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
-| 35 | Stale comments and docs (thread count, "boundary-tag" heap) | 0.6.8 | |
-| 33 | Mutex and semaphore barging, no priority inheritance: now number 15 in [imperfections.md](imperfections.md) | 0.6.8 | |
-| 25 | Idea of a slab allocator for thread stacks: now number 14 in [imperfections.md](imperfections.md) | 0.6.8 | |
-| 23 | `config.txt`: unknown button apps were accepted, spaces were not trimmed, and only 255 bytes were read | 0.6.8 | |
-| 19 | Two `pi` runs at once shared the same static state | 0.6.8 | |
-| 9 | One-shot `bt scan` ended before Classic devices could be asked for their names | 0.6.8 | |
+| 13 | An event-flags waiter could be lost, two primitives held at once could hang a core, and `spinlock_init()` panicked when the hardware spinlocks ran out (L2, L3, L4) | 0.6.9 | |
+| 35 | Stale comments and docs (thread count, "boundary-tag" heap) | 0.6.8 | fd4e62b |
+| 33 | Mutex and semaphore barging, no priority inheritance: now number 15 in [imperfections.md](imperfections.md) | 0.6.8 | fd4e62b |
+| 25 | Idea of a slab allocator for thread stacks: now number 14 in [imperfections.md](imperfections.md) | 0.6.8 | fd4e62b |
+| 23 | `config.txt`: unknown button apps were accepted, spaces were not trimmed, and only 255 bytes were read | 0.6.8 | fd4e62b |
+| 19 | Two `pi` runs at once shared the same static state | 0.6.8 | fd4e62b |
+| 9 | One-shot `bt scan` ended before Classic devices could be asked for their names | 0.6.8 | fd4e62b |
 | 56 | The TID reported for a new thread could be wrong if the thread ended at once | 0.6.6 | 3a6135f |
 | 34 | `run <app> <arg>` leaked the argument in the demo apps; a full PID range was reported as "pool full" | 0.6.6 | 3a6135f |
 | 30 | `sys_exit()` and returning from a thread did different things, the first without a lock | 0.6.6 | 3a6135f |
