@@ -211,18 +211,18 @@ Copy this table into the commit message's "Tested:" and "Not tested:" lines.
 
 | Case | Board | Result | Notes |
 |------|-------|--------|-------|
-| Part 1, host tests | — | | |
-| Part 2, Pico W + Display Pack | picow D | | |
-| Part 2, Pico 2 W | pico2w ND | | |
-| D1 a computer joins | | | |
-| D2 leases of those who left reused | | | |
-| D3 a joined computer keeps its address | | | |
-| D4 all joined (optional) | | | |
-| D5 right after start | | | |
-| D6 declined address | | | |
-| C1 half-typed line | | | |
-| C2 `fs write` cut off | | | |
-| C3 unread input | | | |
-| C4 USB line dropped | | | |
-| C5 `--host` notices a gone board | | | |
-| C6 second computer turned away | | | |
+| Part 1, host tests | — | Pass | all 10 programs, lint clean |
+| Part 2, Pico W + Display Pack | picow D | Pass | 56 passed, 1 skipped |
+| Part 2, Pico 2 W | pico2w ND | Pass | 55 passed, 2 skipped |
+| D1 a computer joins | Pico W | Pass | 0.7.3 (265267b), 2026-12-05 |
+| D2 leases of those who left reused | Pico W | Pass | 0.7.3 (265267b), 2026-12-05 |
+| D3 a joined computer keeps its address | Pico W | Pass | 0.7.3 (265267b), 2026-12-05 |
+| D4 all joined (optional) | Pico W | Pass | 0.7.3 (265267b), 2026-12-05 |
+| D5 right after start | Pico W | Pass | 0.7.3 (265267b), 2026-12-05 |
+| D6 declined address | Pico W | Pass | 0.7.3 (265267b), 2026-12-05 |
+| C1 half-typed line | Pico W | Pass | 0.7.3 (265267b), 2026-12-05 |
+| C2 `fs write` cut off | Pico W | Pass | 0.7.3 (265267b), 2026-12-05 |
+| C3 unread input | Pico W | Pass | 0.7.3 (265267b), 2026-12-05 |
+| C4 USB line dropped | Pico W | Pass | 0.7.3 (265267b), 2026-12-05 |
+| C5 `--host` notices a gone board | Pico W | Pass | 0.7.3 (265267b), 2026-12-05 |
+| C6 second computer turned away | Pico W | Pass | 0.7.3 (265267b), 2026-12-05 |

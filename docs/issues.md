@@ -117,8 +117,8 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
-| 53 | WiFi console: a line or `fs write` one computer left unfinished was continued by the next, which also got input the first had sent and the shell had not read; `console.py --host` did not notice a reset board until something was typed | 0.7.3 | |
-| 52 | DHCP server: with all addresses taken, a new computer got the address of one still joined; a declined address was offered again and again | 0.7.3 | |
+| 53 | WiFi console: a line or `fs write` one computer left unfinished was continued by the next, which also got input the first had sent and the shell had not read; `console.py --host` did not notice a reset board until something was typed | 0.7.3 | 265267b |
+| 52 | DHCP server: with all addresses taken, a new computer got the address of one still joined; a declined address was offered again and again | 0.7.3 | 265267b |
 | 51 | `mem_report.py` counted the core stacks as free SRAM; the WiFi packet pool was twice as large as needed, and one sender could take all of it; the WiFi console's buffers were there even if it never ran | 0.7.2 | 15409b0 |
 | 40 | `scantest` kept 12 KB of static buffers when not running | 0.7.2 | 15409b0 |
 | 58 | A CPU fault stopped one core without a word. Now both stop and a message says where | 0.7.1 | b496215 |
