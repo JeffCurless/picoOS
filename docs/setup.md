@@ -425,7 +425,7 @@ Useful flags:
 ```bash
 python3 tools/console.py --port /dev/ttyACM0   # force a specific port
 python3 tools/console.py --log session.log      # save all output to a file
-python3 tools/console.py --upload myfile.txt myfile.txt   # upload an ASCII text file ≤ 4096 bytes (names ≤ 15 chars, no spaces or directories)
+python3 tools/console.py --upload myfile.txt myfile.txt   # upload an ASCII text file (up to the free space; names ≤ 15 chars, no spaces or directories)
 python3 tools/console.py --host 192.168.77.1    # over the board's own WiFi (shell: wifi ap)
 python3 tools/console.py --list-ports           # show available serial ports
 ```

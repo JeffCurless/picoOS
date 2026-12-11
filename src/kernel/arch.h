@@ -77,6 +77,7 @@
 #endif
 #ifdef PICOOS_BT_ENABLE
 #include "pico/btstack_cyw43.h"
+#include "pico/btstack_flash_bank.h"   /* PICO_FLASH_BANK_STORAGE_OFFSET */
 #include "btstack.h"
 #endif
 

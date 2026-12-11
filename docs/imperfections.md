@@ -1,6 +1,6 @@
 # picoOS Intentional Imperfections
 
-This document catalogs every known deliberate limitation in picoOS (as of v0.7.4). Each
+This document catalogs every known deliberate limitation in picoOS (as of v0.8.0). Each
 entry notes where the imperfect code lives, what a real OS would do instead,
 the SRAM impact of fixing it, and a rough difficulty rating.
 
@@ -106,19 +106,21 @@ hierarchy (root + one directory layer), which covers most embedded use cases.
 ## 5. Single concurrent writer
 
 **Current behavior**: Only one file can be open for writing at a time. A
-global `fs_buffer[FS_BLOCK_SIZE]` (4 KB) accumulates write data, and
-`scratch_owner` records which file currently holds it. A second `fs_open()`
-for write fails (returns -1) until the first writer closes.
+global `fs_buffer[FS_BLOCK_SIZE]` (4 KB) holds the sector being written, and
+the writer's state (`scratch_owner`, `scratch_size`, and the cluster list
+`wchain[]`/`wnew[]` of the file as it will be) exists once. A second
+`fs_open()` for write fails (returns -1) until the first writer closes.
 
-**File:line**: `src/kernel/fs.c:129–131` (buffer), `src/kernel/fs.c:500`
-(the check in `fs_open`)
+**File:line**: `src/kernel/fs.c` (the writer's state under "Module state",
+and the check in `fs_open`)
 
-**Better implementation**: Allocate a write buffer per open file descriptor
-(from `kmalloc`), released on `fs_close()`. Protect each buffer with a
-per-file mutex so multiple threads can write to different files concurrently.
+**Better implementation**: Move the writer's state into a structure
+allocated per writing fd (from `kmalloc`), released on `fs_close()`. Two
+writers may then take clusters at the same time, which works because each
+commit writes the whole table: the second commit includes the first.
 
 **SRAM impact**: None at fixed concurrency (trades static reservation for
-dynamic allocation)
+dynamic allocation; one writer is about 4.5 KB on RP2040, 8 KB on the Plus 2 W)
 
 **Difficulty**: Medium
 
@@ -393,6 +395,35 @@ sender and receiver must agree who frees the memory.
 
 ---
 
+## 18. The filesystem's allocation is simple (format 3, 0.8.0)
+
+**Current behavior**: Four simplifications in the cluster-chain filesystem:
+- `fat_alloc()` scans the table from cluster 0 for the first free cluster
+  (O(n) per cluster, and the low clusters wear first).
+- Reading at a position walks the chain from the start of the file, or from
+  the fd's cached cluster: in order it costs one link per cluster, but there
+  is no seek and no index.
+- There is no wear levelling.  Every commit erases one table sector and one
+  directory sector; the two copies take turns, so each sector is erased on
+  every second commit: about 100,000 commits per copy's rated endurance.
+- Each data sector written is erased first, even if it was free and still
+  erased.
+
+**File:line**: `src/kernel/fs.c` (`fat_alloc`, `chain_lookup`, `commit`,
+`write_sector`)
+
+**Better implementation**: Keep a "next free" hint and start the scan there
+(also spreads wear); keep a free-cluster bitmap.  Rotate the directory and
+table copies through a ring of sectors (a log), as wear-levelling flash
+filesystems such as littlefs do.  Skip the erase of a sector that is
+already all 0xFF.
+
+**SRAM impact**: a free bitmap is FS_CLUSTERS/8 bytes (32–240 B)
+
+**Difficulty**: Medium (hint, bitmap); High (a log of metadata copies)
+
+---
+
 ## SRAM Impact Summary
 
 None of the fixes above saves SRAM. Thread stacks are already `kmalloc`'d from
@@ -406,7 +437,7 @@ The large, adjustable items are:
 |------|------|------------------|
 | Kernel heap | 128 / 96 / 64 KB | `PICOOS_HEAP_KB` in `src/CMakeLists.txt` (RP2350 / RP2040 / pico_w + Display Pack 2; 8 KB more with the access point) — limits how many threads (2–3 KB stacks) can exist at once. The `threads` STACK column shows each stack's high-water mark, so stacks can be sized from measurements |
 | Display framebuffer | ~32 KB (Display Pack) / ~75 KB (Display Pack 2) | Build with `-DPICOOS_DISPLAY_ENABLE=OFF` |
-| FS write buffer + superblock mirror | ~6 KB (RP2040) / ~8 KB (RP2350) | Fixed by `FS_BLOCK_SIZE` and `FS_MAX_FILES` |
+| Filesystem: write buffer, directory and table mirrors, writer's cluster list | ~7.7 KB (RP2040) / ~11.5 KB (RP2350) / ~16 KB (Plus 2 W) | `FS_BLOCK_SIZE`, `FS_MAX_FILES` and the number of clusters (`docs/picoOS_API.md` §7) |
 
 Run `python3 tools/mem_report.py <map>` on a build's `.elf.map` for the current
-numbers; a pico + Display Pack build at v0.7.4 has about 97 KB free.
+numbers; a pico + Display Pack build at v0.7.4 had about 97 KB free (0.8.0: about 1.5 KB less).

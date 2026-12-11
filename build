@@ -2,10 +2,11 @@
 # build — compile firmware variants and collect .uf2 images into kits/.
 #
 # Usage:
-#   ./build           build all 12 firmware variants  (same as "all")
-#   ./build all       build all 12 firmware variants
+#   ./build           build all 15 firmware variants  (same as "all")
+#   ./build all       build all 15 firmware variants
 #   ./build pico      build pico + picow  (6 variants)
 #   ./build pico2     build pico2 + pico2w  (6 variants)
+#   ./build plus      build pico2pw, the Pimoroni Pico Plus 2 W  (3 variants)
 #   ./build wifi      build picow + pico2w  (6 variants) plus 2 *_INJ test images
 #                     with PICOOS_SCAN_RACE_INJECT on, for the on-device scantest
 #   ./build tests     build and run host-native unit tests
@@ -78,12 +79,13 @@ case "${1:-all}" in
         run_tests
         exit $?
         ;;
-    all)   BOARDS="pico picow pico2 pico2w" ;;
+    all)   BOARDS="pico picow pico2 pico2w pico2pw" ;;
     pico)  BOARDS="pico picow" ;;
     pico2) BOARDS="pico2 pico2w" ;;
+    plus)  BOARDS="pico2pw" ;;
     wifi)  BOARDS="picow pico2w" ;;
     *)
-        echo "Usage: $0 [all|pico|pico2|wifi|tests|lint]" >&2
+        echo "Usage: $0 [all|pico|pico2|plus|wifi|tests|lint]" >&2
         exit 1
         ;;
 esac
@@ -91,7 +93,7 @@ esac
 mkdir -p kits "$BUILDS"
 
 build_variant() {
-    local board="$1"     # pico | picow | pico2 | pico2w
+    local board="$1"     # pico | picow | pico2 | pico2w | pico2pw
     local disp="$2"      # ND | D | D2
     local flags="$3"     # extra cmake -D flags
 

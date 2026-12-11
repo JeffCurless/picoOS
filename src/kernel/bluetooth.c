@@ -26,6 +26,14 @@
 #include <string.h>
 #include <stdio.h>
 
+/* BTstack erases its flash bank when Bluetooth starts.  The filesystem
+ * (FS_FLASH_SIZE, src/CMakeLists.txt) must end before it, or the table and
+ * directory copies at the end of the filesystem are wiped. */
+#ifdef PICO_FLASH_BANK_STORAGE_OFFSET   /* target builds; not the host test */
+_Static_assert(FS_FLASH_OFFSET + FS_FLASH_SIZE <= PICO_FLASH_BANK_STORAGE_OFFSET,
+               "the filesystem overlaps BTstack's flash bank");
+#endif
+
 /* ---- state --------------------------------------------------------------- *
  * packet_handler() runs in the CYW43 async context (a low-priority IRQ on
  * core 0), so g_scan[], g_scan_count and the scan state are touched from

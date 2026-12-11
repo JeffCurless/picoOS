@@ -18,6 +18,7 @@
  *                         Also sets host_xip_base so XIP pointer arithmetic in
  *                         fs.c resolves to the correct offset within the buffer.
  * mock_flash_teardown() — free the buffer.
+ * mock_flash_power_cut() — simulate losing power after n more flash writes.
  *
  * The real flash_range_erase / flash_range_program are provided by mock_flash.c
  * and operate on the RAM buffer.  arch.h guards its no-op stubs with
@@ -34,3 +35,10 @@ extern uint8_t *mock_flash_buf;
 
 void mock_flash_init(void);
 void mock_flash_teardown(void);
+
+/* Let the next ops erase/program calls through, then drop the rest (a
+ * power cut); -1 turns the power back on.  mock_flash_init() restores it. */
+void mock_flash_power_cut(long ops);
+
+/* Erase and program calls since mock_flash_init(). */
+extern unsigned long mock_flash_ops;

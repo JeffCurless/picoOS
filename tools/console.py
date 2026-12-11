@@ -410,7 +410,6 @@ def interactive_mode(port: str | None, baud: int, tee: Tee | None,
 PROMPT       = "pico> "
 LINE_MAX     = 127      # SHELL_LINE_MAX - 1: the shell ignores the rest
 NAME_MAX     = 15       # FS_NAME_MAX - 1
-FILE_MAX     = 4096     # FS_MAX_FILE_DATA
 STEP_TIMEOUT = 10.0     # seconds for one answer from the shell
 
 
@@ -444,9 +443,8 @@ def _upload_lines(content: bytes, remote_name: str) -> list[str]:
                               f"the most is {LINE_MAX}")
         if line == ".":
             raise UploadError(f"line {n}: a '.' alone ends the file on the board")
-    size = sum(len(line) + 1 for line in lines)
-    if size > FILE_MAX:
-        raise UploadError(f"the file needs {size} bytes; the most is {FILE_MAX}")
+    # No size limit here: a file is limited by the board's free space (ls
+    # shows it), and a write that does not fit ends fs write with an error.
     return lines
 
 

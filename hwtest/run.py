@@ -12,6 +12,7 @@ Usage
   python3 hwtest/run.py -k kill             # only tests whose name contains "kill"
   python3 hwtest/run.py --kit kits/picowos_D-v0.4.8.uf2
   python3 hwtest/run.py --board pico2w --variant D2
+  python3 hwtest/run.py --board pico2pw --variant D2   # Pimoroni Pico Plus 2 W
   python3 hwtest/run.py --list              # list tests and exit
   python3 hwtest/run.py -v                  # show device output live
   python3 hwtest/run.py --slow              # include slow tests (scantest, ~75 s)
@@ -88,7 +89,7 @@ def kit_features(board: str, variant: str) -> set[str]:
 
 def parse_kit_name(path: str) -> KitName | None:
     """kits/picowos_D-v0.4.8.uf2 -> ("picow", "D", "0.4.8")."""
-    m = re.match(r"(pico2?w?)os(?:_(D2?))?-v(\d+\.\d+\.\d+)(?:_INJ)?\.uf2$",
+    m = re.match(r"(pico2?p?w?)os(?:_(D2?))?-v(\d+\.\d+\.\d+)(?:_INJ)?\.uf2$",
                  os.path.basename(path))
     if not m:
         return None
@@ -123,7 +124,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     """The command line; see the top of this file."""
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--board", default="picow", choices=["pico", "picow", "pico2", "pico2w"])
+    ap.add_argument("--board", default="picow",
+                    choices=["pico", "picow", "pico2", "pico2w", "pico2pw"])
     ap.add_argument("--variant", default="D", choices=["ND", "D", "D2"])
     ap.add_argument("--kit", help="UF2 to flash (default: newest matching kit in kits/)")
     ap.add_argument("--no-flash", action="store_true", help="skip picotool load")

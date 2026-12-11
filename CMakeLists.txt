@@ -6,6 +6,8 @@ cmake_minimum_required(VERSION 3.13)
 #
 #   picow   → pico_w
 #   pico2w  → pico2_w
+#   pico2pw → pimoroni_pico_plus2_w_rp2350   (Pimoroni Pico Plus 2 W)
+#   pico2p  → pimoroni_pico_plus2_rp2350     (Pimoroni Pico Plus 2)
 #
 # Usage: cmake -B builds/picow -DPICO_BOARD=picow   (not "build" — that is a script)
 # ---------------------------------------------------------------------------
@@ -13,6 +15,10 @@ if(PICO_BOARD STREQUAL "picow")
     set(PICO_BOARD "pico_w" CACHE STRING "" FORCE)
 elseif(PICO_BOARD STREQUAL "pico2w")
     set(PICO_BOARD "pico2_w" CACHE STRING "" FORCE)
+elseif(PICO_BOARD STREQUAL "pico2pw")
+    set(PICO_BOARD "pimoroni_pico_plus2_w_rp2350" CACHE STRING "" FORCE)
+elseif(PICO_BOARD STREQUAL "pico2p")
+    set(PICO_BOARD "pimoroni_pico_plus2_rp2350" CACHE STRING "" FORCE)
 endif()
 
 # Pull in the Pico SDK before the project() call so the toolchain is set.

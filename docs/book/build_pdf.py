@@ -254,46 +254,79 @@ def render_table(rows: list[Row], marks: Marks) -> list[str]:
     return out
 
 
-FIGURES = {"thread-states.svg": "thread-states"}
 
 
 def thread_states_tikz() -> list[str]:
-    """The thread-state diagram, redrawn from thread-states.svg in TikZ.
-
-    Coordinates are the SVG's (pixels, y down) so the two stay comparable.
-    One pixel is 0.0072 in, shrunk if needed to fit the text width.
-    """
-    box = r"\draw[%s, rounded corners=3pt] (%d,%d) rectangle ++(130,48);"
-    lab = r"\node[font=\footnotesize\bfseries\sffamily] at (%d,%d) {%s};"
-    edge = r"\draw[->, >=Stealth, line width=0.6pt, draw=black!60] %s;"
-    note = r"\node[font=\scriptsize\sffamily, text=black!70, anchor=%s] at (%d,%d) {%s};"
-    out = [r"\begin{tikzpicture}[x={min(0.0072in, 0.00128\linewidth)},"
-           r" y={-min(0.0072in, 0.00128\linewidth)}]",
-           r"\draw[dashed, draw=black!60, rounded corners=3pt] (25,96) rectangle ++(110,48);",
-           r"\node[font=\footnotesize\sffamily, text=black!70] at (80,120) {created};"]
-    for x, y, name, run in [(205, 96, "READY", False), (475, 96, "RUNNING", True),
-                            (340, 226, "BLOCKED", False), (340, 326, "SLEEPING", False),
-                            (595, 326, "ZOMBIE", False)]:
-        style = "draw=black, line width=1pt, fill=black!8" if run else "draw=black!60"
-        out.append(box % (style, x, y))
-        out.append(lab % (x + 65, y + 24, name))
-    for path in ["(135,120) -- (205,120)", "(335,108) -- (475,108)",
-                 "(475,132) -- (335,132)", "(520,144) |- (470,250)",
-                 "(575,144) |- (470,350)", "(605,120) -| (680,326)",
-                 "(340,250) -| (300,144)", "(340,350) -| (240,144)"]:
+    """The thread-state diagram of section 4.5, redrawn from thread-states.svg
+    in TikZ, in the style of fs_layout_tikz(): points at final size, square
+    boxes, the state that runs shaded, small grey notes beside their lines."""
+    box = r"\draw[%s] (%d,%d) rectangle ++(60,20);"
+    name = r"\node[font=\scriptsize\bfseries\sffamily] at (%d,%d) {%s};"
+    edge = r"\draw[->, >={Stealth[length=3.5pt]}, line width=0.5pt, draw=black!60] %s;"
+    note = r"\node[font=\tiny\sffamily, text=black!70, anchor=%s] at (%d,%d) {%s};"
+    out = [r"\begin{tikzpicture}[x=1pt, y=-1pt]",
+           r"\draw[dashed, draw=black!60, line width=0.6pt] (0,0) rectangle ++(44,20);",
+           r"\node[font=\scriptsize\sffamily, text=black!70] at (22,10) {created};"]
+    for x, y, state, run in [(70, 0, "READY", False), (196, 0, "RUNNING", True),
+                             (130, 56, "BLOCKED", False), (130, 96, "SLEEPING", False),
+                             (256, 96, "ZOMBIE", False)]:
+        style = ("draw=black, line width=0.8pt, fill=black!8" if run
+                 else "draw=black!60, line width=0.6pt")
+        out += [box % (style, x, y), name % (x + 30, y + 10, state)]
+    for path in ["(44,10) -- (70,10)", "(130,6) -- (196,6)", "(196,14) -- (130,14)",
+                 "(212,20) |- (190,66)", "(240,20) |- (190,106)",
+                 "(256,10) -| (286,96)", "(130,66) -| (110,20)", "(130,106) -| (86,20)"]:
         out.append(edge % path)
     for anchor, x, y, text in [
-            ("base", 405, 100, "picked by scheduler"),
-            ("base", 405, 152, "slice ends or yield"),
-            ("base east", 512, 200, "waits on a lock"),
-            ("base west", 583, 200, r"\texttt{sys\_sleep()}"),
-            ("base west", 688, 200, "returns"),
-            ("base west", 308, 200, "woken"),
-            ("base east", 232, 200, "time is up"),
-            ("base", 660, 394, "freed by the scheduler")]:
+            ("south", 163, 4, "picked by scheduler"),
+            ("north", 163, 16, "slice ends or yield"),
+            ("east", 210, 40, "waits on a lock"),
+            ("west", 242, 40, r"\texttt{sys\_sleep()}"),
+            ("west", 288, 40, "returns"),
+            ("west", 112, 40, "woken"),
+            ("east", 84, 40, "time is up"),
+            ("north", 286, 118, "freed by the scheduler")]:
         out.append(note % (anchor, x, y, text))
     out.append(r"\end{tikzpicture}")
     return out
+
+
+def fs_layout_tikz() -> list[str]:
+    """The filesystem layout of section 12.2, redrawn from fs-layout.svg in
+    TikZ.  Drawn in points at its final size (300 pt wide), so its text is
+    the same size on every paper and fits the 6 x 9 page."""
+    box = r"\draw[%s] (%d,0) rectangle (%d,26);"
+    meta_style = "draw=black, line width=0.8pt, fill=black!8"
+    data_style = "draw=black!60, line width=0.6pt"
+    two = (r"\node[font=\scriptsize\sffamily, align=center] at (%g,13)"
+           r" {\textbf{%s}\\[-1pt]%s};")
+    one = r"\node[font=\scriptsize\sffamily] at (%g,13) {%s};"
+    note = (r"\node[font=\tiny\sffamily, text=black!70, anchor=%s, align=center]"
+            r" at (%g,%d) {%s};")
+    out = [r"\begin{tikzpicture}[x=1pt, y=-1pt]"]
+    for x0, x1, name, copy in [(0, 42, "directory", "copy A"), (158, 200, "directory", "copy B"),
+                               (200, 234, "table", "copy A"), (234, 268, "table", "copy B")]:
+        out += [box % (meta_style, x0, x1), two % ((x0 + x1) / 2, name, copy)]
+    for x0, x1, name in [(42, 90, "cluster 0"), (110, 158, r"cluster $n{-}1$")]:
+        out += [box % (data_style, x0, x1), one % ((x0 + x1) / 2, name)]
+    out += [r"\draw[dashed, draw=black!60, line width=0.6pt]"
+            r" (90,0) -- (110,0) (90,26) -- (110,26);",
+            one % (100, r"\dots"),
+            r"\draw[dashed, draw=black!60, line width=0.6pt] (268,0) rectangle (300,26);",
+            note % ("center", 284, 13, r"BTstack\\12 KB"),
+            r"\draw[draw=black!60, line width=0.5pt] (42,31) |- (158,35) -- (158,31);",
+            r"\draw[draw=black!60, line width=0.5pt] (158,31) |- (268,35) -- (268,31);",
+            note % ("south west", 0, -2, "1 MB into flash"),
+            note % ("south east", 300, -2, "end of flash"),
+            note % ("north", 21, 30, "sector 0"),
+            note % ("north", 100, 38, r"file data: clusters of 4 KB\\(8 KB on the Plus 2 W)"),
+            note % ("north", 213, 38, r"spare copy written\\on every commit"),
+            r"\end{tikzpicture}"]
+    return out
+
+
+# Each figure in the book has a hand-made TikZ version for the PDF.
+FIGURES = {"thread-states.svg": thread_states_tikz, "fs-layout.svg": fs_layout_tikz}
 
 
 def render_figure(line: str) -> list[str]:
@@ -305,7 +338,7 @@ def render_figure(line: str) -> list[str]:
     if src not in FIGURES:
         sys.exit(f"no LaTeX version of figure {src}; add one to FIGURES")
     caption = alt.split(":")[0]
-    return ([r"\begin{figure}[htbp]", r"\centering"] + thread_states_tikz()
+    return ([r"\begin{figure}[htbp]", r"\centering"] + FIGURES[src]()
             + [r"\caption{" + md_inline(caption) + "}", r"\end{figure}", ""])
 
 

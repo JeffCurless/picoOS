@@ -12,7 +12,7 @@ picoOS ships eight host-native C test suites that compile kernel source files di
 ./build tests
 ```
 
-This configures `builds/tests/` with CMake (if not already done), compiles the eight test programs, and runs them via CTest: ten entries in all, since `test_task` runs twice (as `task` and `task_24`) and the Python tools are one more (`tools`).
+This configures `builds/tests/` with CMake (if not already done), compiles the nine test programs, and runs them via CTest: eleven entries in all, since `test_task` is built twice (as `task` and `task_24`), `test_fs` is built twice (as `fs` and `fs_cs2`, with 4 KB and 8 KB clusters) and the Python tools are one more (`tools`).
 
 ### Manual path (from the `tests/` directory)
 
@@ -182,30 +182,32 @@ These tests verify the instrumentation added to `sync.c` when `PICOOS_LOCK_DEBUG
 
 ---
 
-### 3 — `test_fs` (24 tests) — flash filesystem
+### 3 — `test_fs` and `test_fs_cs2` (32 tests each) — flash filesystem
 
 **Source**: `tests/fs/test_fs.c`  
 **Module under test**: `src/kernel/fs.c`  
 **Dependencies**: `src/kernel/sync.c` (the FS mutex), `tests/sync/mock_sched.c` (scheduler stubs, `current_tcb`)  
 **Mock**: `tests/fs/mock_flash.c`
 
+The same tests are built twice: `test_fs` with 4 KB clusters (as on the Pico and Pico 2) and `test_fs_cs2` with `FS_CLUSTER_SECTORS=2`, the 8 KB clusters of the Pico Plus 2 W.  Both use `FS_MAX_FILES=8` and a 128 KB region (`FS_FLASH_SIZE=131072`): 28 clusters of 4 KB, or 14 of 8 KB, so "filesystem full" is quick to reach.
+
 Every test starts with `fs_init()`, which initialises the FS mutex; calling `fs_format()` or any other FS function first would find an uninitialised (apparently held) mutex and hang.
 
-The flash mock provides a `malloc`-backed buffer sized `(1 + FS_MAX_FILES) × 4 KB`, initialised to `0xFF` (erased state).  It behaves like the real NOR flash: `flash_range_erase` sets whole 4 KB sectors to `0xFF`, `flash_range_program` takes whole 256-byte pages and ANDs the data in (programming can only clear bits, so writing over unerased flash shows up as corrupt data), and a misaligned or out-of-range call aborts the test.  `host_xip_base` is set so that XIP pointer arithmetic in `fs.c` (`XIP_BASE + FS_FLASH_OFFSET + offset`) resolves to the correct position in the RAM buffer.
+The flash mock provides a `malloc`-backed buffer of `FS_FLASH_SIZE` bytes, initialised to `0xFF` (erased state).  It behaves like the real NOR flash: `flash_range_erase` sets whole 4 KB sectors to `0xFF`, `flash_range_program` takes whole 256-byte pages and ANDs the data in (programming can only clear bits, so writing over unerased flash shows up as corrupt data), and a misaligned or out-of-range call aborts the test.  `host_xip_base` is set so that XIP pointer arithmetic in `fs.c` (`XIP_BASE + FS_FLASH_OFFSET + offset`) resolves to the correct position in the RAM buffer.  `mock_flash_power_cut(n)` lets the next n erase/program calls through and drops the rest, as if the power failed; the test then "reboots" with `fs_init()`.
 
-The suite uses `FS_MAX_FILES=8` (set at compile time) to keep the RAM buffer under 40 KB.
-
-Each test calls `fs_reset()` (helper in the test file) which calls `mock_flash_init()` to wipe the buffer back to `0xFF`, then `fs_format()` to write a fresh superblock.
+Each test calls `fs_reset()` (helper in the test file) which calls `mock_flash_init()` to wipe the buffer back to `0xFF`, then `fs_format()`.  The helpers `cur_dir()` and `cur_table()` find the newest directory copy and the table copy it names in the raw flash, and `fix_dir_crc()`/`fix_table_crc()` re-sign a copy a test has edited.
 
 | Test | What it verifies |
 |---|---|
-| `format_creates_valid_superblock` | Raw flash contains magic `0x50494353`, version `2`, file_count `0` and max_files `FS_MAX_FILES` after format |
+| `format_creates_valid_superblock` | The newest directory copy has version 3, file_count 0, this build's `max_files` and geometry; the table it names is on flash; all space is free |
 | `format_idempotent` | Calling `fs_format()` twice produces the same valid empty filesystem |
-| `corrupt_superblock_triggers_reformat` | Writing bad magic to flash then calling `fs_init()` triggers a reformat; all files are gone |
+| `corrupt_superblock_triggers_reformat` | Bad magic in both directory copies makes `fs_init()` format; all files are gone |
 | `create_file_persists_metadata_across_reinit` | Create and close a file; call `fs_init()` to re-read flash; file is still listed |
 | `write_read_small` | Write 32 bytes, close, reopen for read; exact bytes returned |
-| `write_read_full_sector` | Write exactly `FS_MAX_FILE_DATA` (4 096) bytes; full round-trip matches |
-| `write_over_max_file_size_fails` | Writing past the 4 KB per-file cap returns -1 |
+| `write_read_multi_cluster` | A file of 3 clusters + 123 bytes, written in 1000-byte pieces, reads back before and after a reboot; 4 clusters used |
+| `fill_until_full_then_delete` | A write bigger than the filesystem is short, the next write returns -1, close commits what was taken; with no free cluster even a 1-byte overwrite fails (copy on write); delete frees everything, also after a reboot |
+| `overwrite_copy_on_write` | Overwriting 100 bytes in the middle: other fds see the old file until close, one cluster is taken and the old one freed, a reader opened before the commit continues in the new file |
+| `trunc_frees_clusters` | Truncating a 3-cluster file to 10 bytes leaves one cluster used |
 | `read_at_eof_returns_zero` | Reading past end-of-file returns 0, not an error code |
 | `delete_removes_file_from_directory` | `fs_delete` removes the file; directory listing is empty |
 | `delete_reclaims_directory_slot` | Creating a file with a previously deleted name succeeds |
@@ -214,17 +216,23 @@ Each test calls `fs_reset()` (helper in the test file) which calls `mock_flash_i
 | `file_name_too_long_rejected` | A name of `FS_NAME_MAX` characters (or empty, or `/`) fails to open, creates nothing, and does not alias its 15-char prefix; `fs_delete` of it reports not found (#7) |
 | `trunc_clears_file_content` | Write data; reopen with `O_TRUNC` and close without writing; file size is 0, and still 0 after `fs_init()` re-reads flash (#18) |
 | `append_extends_file` | Write N bytes, close; reopen with `O_APPEND`; write M bytes; total size is N+M and content is contiguous |
+| `append_across_cluster_boundary` | Appending past a part-full last cluster keeps the first cluster (not copied), grows the chain, leaks nothing |
 | `write_to_rdonly_fd_fails` | `fs_write` on a read-only fd returns -1 |
 | `scratch_owner_single_writer_enforcement` | A second write-mode open while the first is still open returns -1; after the first is closed (even with nothing written) the next write open succeeds |
 | `reopen_resets_position_to_zero` | Closing and reopening a file for read starts at byte 0 regardless of how far the previous fd read |
-| `metadata_change_keeps_pending_write` | While one file is open for writing, creating another file and deleting a third (both rewrite the superblock) must not disturb its unsaved data |
-| `v1_superblock_converted_in_place` | A version-1 table (no `max_files`, erased tail) mounts with its file, size and data, and is written back as version 2 (#31) |
-| `other_max_files_table_converted` | A table from a build with fewer slots drops the entries past its end; one claiming more slots does not read the erased tail as files (#31) |
+| `metadata_change_keeps_pending_write` | While one file is open for writing, creating another file and deleting a third (both commit the directory) must not disturb its unsaved data |
+| `v2_filesystem_converted` | A version-2 filesystem (one sector per file) keeps every file, size and data: in place with 4 KB clusters, copied past the old files with 8 KB ones; the new directory goes to copy B, so sector 0 keeps the old one until the next commit; no second conversion |
+| `v1_and_other_max_files_converted` | A version-1 table converts; a version-2 table from a build with fewer slots drops the entries past its end, one with more slots keeps the valid ones (#31) |
+| `v3_other_max_files_converted` | A version-3 directory with fewer slots drops the entries past its end and frees their clusters |
+| `other_cluster_size_formats` | A directory recording another cluster size is formatted, and the format is what mounts next |
+| `broken_chain_dropped` | A chain that loops is dropped at mount and its clusters freed, the other file kept; a table copy whose CRC fails is not used |
+| `power_cut_during_write` | A power cut after every possible number of flash writes during an overwrite-and-grow, then a reboot: the file is the old or the new one, whole, another file is untouched, and no cluster leaks; both outcomes occur |
+| `power_cut_during_delete` | After a cut during a delete the file is whole or gone |
 | `reader_sees_committed_file_during_write` | While an append is pending, `fs_list` and another fd see the committed 3 bytes, not the writer's new size; after close all 12 are visible (#31) |
 | `deleted_file_fd_goes_stale` | fds open on a deleted file keep their slots (a new file gets another), fail reads and writes, and close cleanly; the same after `fs_format` (#8) |
 | `close_programs_only_used_pages` | A 10-byte file programs one page; the rest of its sector stays erased (#39) |
 
-> **Note on single-writer behaviour**: `fs.c` uses a single 4 KB scratch buffer for all writes, so only one file can be open for writing at a time (a documented teaching imperfection).  `fs_close()` on the writer's fd always releases the buffer, whether or not anything was written.  Until that close commits the data, every other fd and `fs_list()` see the file as it is on flash.
+> **Note on single-writer behaviour**: `fs.c` uses a single 4 KB write buffer and one set of writer state, so only one file can be open for writing at a time (a documented teaching imperfection).  `fs_close()` on the writer's fd always releases them, whether or not anything was written.  Until that close commits the data, every other fd and `fs_list()` see the file as it is on flash.
 
 ---
 

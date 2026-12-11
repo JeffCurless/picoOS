@@ -292,13 +292,22 @@ Initial constraints:
 * fixed metadata slots
 * sequential file growth
 
-**As implemented** (`src/kernel/fs.c`): the region starts 1 MB into flash (1 MB long on
-RP2040, 3 MB on RP2350).  Sector 0 holds the superblock (magic, version, and a fixed
-table of `FS_MAX_FILES` entries: 64 on RP2040, 127 on RP2350).  Each file owns exactly
-one 4 KB sector, so files are at most 4 KB and there is no allocation map.  Names are up
-to 15 characters in one flat directory.  Reads come straight from XIP flash; writes go
-to a single 4 KB RAM buffer and are erased/programmed on close, so only one file can be
-open for writing at a time.  There is no wear levelling or crash recovery yet.
+**As implemented** (`src/kernel/fs.c`, format version 3 since 0.8.0): the region starts
+1 MB into flash and takes the rest (1 MB on RP2040, 3 MB on RP2350, 15 MB on the Pimoroni
+Pico Plus 2 W).  A FAT-like layout: a directory (a fixed table of `FS_MAX_FILES` entries:
+64 on RP2040, 127 on RP2350), a data area of clusters, and an allocation table of one
+`uint16_t` per cluster that links each cluster of a file to the next.  The table is kept
+to one 4 KB sector (at most 2040 clusters), so the Plus 2 W uses 8 KB clusters.  Both
+the directory and the table are kept in RAM and have two copies on flash, each with a
+sequence number and a CRC.
+
+Writes are copy-on-write: data goes through a single 4 KB RAM buffer into clusters the
+file does not use yet, so only one file can be open for writing at a time.  On close the
+table is written to its spare copy, then the directory to its spare copy, naming that
+table: the directory write is the one commit point, and a power cut before it leaves the
+old file whole.  Mount takes the newest valid directory, checks every chain and frees
+any cluster no file reaches.  There is no wear levelling.  Names are up to 15
+characters in one flat directory, and reads come straight from XIP flash.
 
 This is not elegant, but it is perfect for teaching because students can later improve:
 
@@ -488,7 +497,9 @@ That gives students real, visible optimization opportunities.
 * Flash-backed persistent filesystem (1 MB offset, XIP reads, sector erase/program on write)
 * `fs_open/read/write/close/delete/list/format` with O_CREAT, O_TRUNC, O_APPEND flags
 * Shell commands: `ls`, `cat`, `rm`, `fs write`, `fs append`, `fs format`
-* FS_MAX_FILES: 64 (RP2040) / 127 (RP2350); 4 KB per file
+* FS_MAX_FILES: 64 (RP2040) / 127 (RP2350); 4 KB per file until 0.8.0, then cluster
+  chains (format 3): a file can fill the region, writes are copy-on-write and a power
+  cut leaves the old file whole
 
 ### Radios and networking ✅ Complete (added along the way, pico_w / pico2_w)
 

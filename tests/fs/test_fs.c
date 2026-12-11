@@ -27,6 +27,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
+#include <stddef.h>
 
 #include "fs.h"
 #include "arch.h"   /* FLASH_PAGE_SIZE (host stubs) */
@@ -80,6 +81,153 @@ static int file_size(const char *name)
 }
 
 /* -------------------------------------------------------------------------
+ * Helpers for the raw flash layout (fs.h): directory copies A and B, table
+ * copies A and B.
+ * ------------------------------------------------------------------------- */
+#define SECTOR(s)   (mock_flash_buf + (size_t)(s) * FS_BLOCK_SIZE)
+#define META(k)     (1u + FS_CLUSTERS * FS_CLUSTER_SECTORS + (k))
+
+typedef struct {
+    uint32_t magic, seq, crc, clusters;
+    uint16_t next[FS_CLUSTERS];
+} raw_table_t;
+
+static fs_superblock_t *dir_copy(int slot)
+{
+    return (fs_superblock_t *)(void *)SECTOR(slot == 0 ? 0u : META(0u));
+}
+
+static raw_table_t *table_copy(int slot)
+{
+    return (raw_table_t *)(void *)SECTOR(META(1u + (uint32_t)slot));
+}
+
+/* The newest version-3 directory copy (no CRC check: the tests break it). */
+static fs_superblock_t *cur_dir(void)
+{
+    fs_superblock_t *best = NULL;
+    for (int i = 0; i < 2; i++) {
+        fs_superblock_t *d = dir_copy(i);
+        if (d->magic == FS_SUPERBLOCK_MAGIC && d->version == FS_VERSION &&
+            (best == NULL || d->seq > best->seq)) {
+            best = d;
+        }
+    }
+    return best;
+}
+
+/* The table copy the newest directory names. */
+static raw_table_t *cur_table(void)
+{
+    fs_superblock_t *d = cur_dir();
+    for (int i = 0; i < 2; i++) {
+        if (d != NULL && table_copy(i)->magic == FS_TABLE_MAGIC &&
+            table_copy(i)->seq == d->table_seq) {
+            return table_copy(i);
+        }
+    }
+    return NULL;
+}
+
+static uint32_t crc32_update(uint32_t crc, const uint8_t *p, size_t n)
+{
+    crc = ~crc;
+    while (n-- > 0u) {
+        crc ^= *p++;
+        for (int b = 0; b < 8; b++) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+    }
+    return ~crc;
+}
+
+static uint32_t crc_hole(const uint8_t *p, size_t at, size_t len)
+{
+    static const uint8_t zero[4] = { 0u, 0u, 0u, 0u };
+    uint32_t crc = crc32_update(0u, p, at);
+    crc = crc32_update(crc, zero, 4u);
+    return crc32_update(crc, p + at + 4u, len - at - 4u);
+}
+
+/* Re-sign a directory or table copy a test has edited. */
+static void fix_dir_crc(fs_superblock_t *d)
+{
+    d->crc = crc_hole((const uint8_t *)d, offsetof(fs_superblock_t, crc),
+                      offsetof(fs_superblock_t, files) + d->max_files * sizeof(fs_entry_t));
+}
+
+static void fix_table_crc(raw_table_t *t)
+{
+    t->crc = crc_hole((const uint8_t *)t, offsetof(raw_table_t, crc),
+                      offsetof(raw_table_t, next) + t->clusters * 2u);
+}
+
+/* Entry of a file, by name, from fs_list(). */
+static fs_entry_t found_entry;
+static int entry_cb(const fs_entry_t *e)
+{
+    if (strncmp(e->name, find_name, FS_NAME_MAX) == 0) {
+        found_entry = *e;
+        return 1;
+    }
+    return 0;
+}
+
+static bool get_entry(const char *name, fs_entry_t *out)
+{
+    find_name = name;
+    memset(&found_entry, 0, sizeof(found_entry));
+    fs_list(entry_cb);
+    *out = found_entry;
+    return found_entry.used;
+}
+
+/* Fill buf with a pattern that differs per seed and per position. */
+static void pattern(uint8_t *buf, uint32_t n, uint32_t seed)
+{
+    for (uint32_t i = 0u; i < n; i++) {
+        buf[i] = (uint8_t)((i * 7u + seed * 31u + (i >> 8)) & 0xFFu);
+    }
+}
+
+/* Write a whole file (create + truncate) in pieces of chunk bytes. */
+static int write_file(const char *name, const uint8_t *data, uint32_t n, uint32_t chunk)
+{
+    int fd = fs_open(name, VFS_O_CREAT | VFS_O_WRONLY | VFS_O_TRUNC);
+    if (fd < 0) return -1;
+    uint32_t done = 0u;
+    while (done < n) {
+        uint32_t c = (n - done < chunk) ? n - done : chunk;
+        int w = fs_write(fd, data + done, c);
+        if (w <= 0) break;
+        done += (uint32_t)w;
+    }
+    int rc = fs_close(fd);
+    return (rc == 0) ? (int)done : -1;
+}
+
+/* Does the file hold exactly data[0..n)? */
+static bool file_is(const char *name, const uint8_t *data, uint32_t n)
+{
+    static uint8_t rbuf[FS_CLUSTERS * FS_CLUSTER_SIZE + 1u];
+    int fd = fs_open(name, VFS_O_RDONLY);
+    if (fd < 0) return false;
+    uint32_t got = 0u;
+    int r;
+    while ((r = fs_read(fd, rbuf + got, 1000u)) > 0) {
+        got += (uint32_t)r;
+    }
+    fs_close(fd);
+    return got == n && memcmp(rbuf, data, n) == 0;
+}
+
+/* Clusters a file of n bytes needs. */
+static uint32_t clusters_for(uint32_t n)
+{
+    return (n + FS_CLUSTER_SIZE - 1u) / FS_CLUSTER_SIZE;
+}
+
+/* -------------------------------------------------------------------------
  * test_format_creates_valid_superblock
  * After fs_format(), the on-flash superblock must have the correct magic,
  * version, and a file_count of zero.
@@ -95,12 +243,17 @@ static void test_format_creates_valid_superblock(void)
     fs_init();
     CHECK(count_files() == 0, "file_count must be 0 after fresh format");
 
-    /* Verify the raw superblock in mock flash (at offset 0 = superblock sector). */
-    const uint32_t *raw = (const uint32_t *)mock_flash_buf;
-    CHECK(raw[0] == FS_SUPERBLOCK_MAGIC, "magic must be FS_SUPERBLOCK_MAGIC");
-    CHECK(raw[1] == FS_VERSION,          "version must be FS_VERSION (2)");
-    CHECK(raw[2] == 0u,                  "file_count must be 0 in on-flash superblock");
-    CHECK(raw[3] == FS_MAX_FILES,        "max_files must be this build's FS_MAX_FILES");
+    /* Verify the newest raw directory copy and its table. */
+    const fs_superblock_t *d = cur_dir();
+    CHECK(d != NULL, "a version-3 directory copy must be on flash");
+    CHECK(d->file_count == 0u,            "file_count must be 0 on flash");
+    CHECK(d->max_files == FS_MAX_FILES,   "max_files must be this build's FS_MAX_FILES");
+    CHECK(d->clusters == FS_CLUSTERS && d->cluster_sectors == FS_CLUSTER_SECTORS,
+          "the directory records this build's geometry");
+    const raw_table_t *t = cur_table();
+    CHECK(t != NULL && t->clusters == FS_CLUSTERS, "the table it names is on flash");
+    CHECK(fs_free_bytes() == fs_total_bytes() &&
+          fs_total_bytes() == FS_CLUSTERS * FS_CLUSTER_SIZE, "everything is free");
 
     END_TEST();
 }
@@ -135,9 +288,9 @@ static void test_corrupt_superblock_triggers_reformat(void)
     fs_close(fd);
     CHECK(count_files() == 1, "one file must exist before corruption");
 
-    /* Corrupt the magic word in the raw mock flash. */
-    uint32_t *raw = (uint32_t *)mock_flash_buf;
-    raw[0] = 0xDEADBEEFu;
+    /* Corrupt the magic word of both directory copies. */
+    dir_copy(0)->magic = 0xDEADBEEFu;
+    dir_copy(1)->magic = 0xDEADBEEFu;
 
     /* fs_init must detect the invalid magic and reformat. */
     fs_init();
@@ -204,62 +357,144 @@ static void test_write_read_small(void)
 }
 
 /* -------------------------------------------------------------------------
- * test_write_read_max
- * Write exactly FS_MAX_FILE_DATA bytes (one full sector); verify full
- * round-trip.
+ * test_write_read_multi_cluster
+ * A file of several clusters, written in odd-sized pieces that straddle
+ * sector and cluster boundaries, reads back whole before and after a reboot.
  * ------------------------------------------------------------------------- */
-static void test_write_read_max(void)
+static void test_write_read_multi_cluster(void)
 {
-    BEGIN_TEST(write_read_full_sector);
+    BEGIN_TEST(write_read_multi_cluster);
     fs_reset();
 
-    /* Build a recognisable fill pattern. */
-    static uint8_t wbuf[FS_MAX_FILE_DATA];
-    for (uint32_t i = 0u; i < FS_MAX_FILE_DATA; i++) {
-        wbuf[i] = (uint8_t)(i & 0xFFu);
-    }
+    static uint8_t wbuf[3u * FS_CLUSTER_SIZE + 123u];
+    uint32_t n = (uint32_t)sizeof(wbuf);
+    pattern(wbuf, n, 1u);
 
-    int wfd = fs_open("big.bin", VFS_O_CREAT | VFS_O_WRONLY | VFS_O_TRUNC);
-    CHECK(wfd >= 0, "write open must succeed");
-    int w = fs_write(wfd, wbuf, FS_MAX_FILE_DATA);
-    CHECK(w == (int)FS_MAX_FILE_DATA, "full-sector write must succeed");
-    fs_close(wfd);
+    CHECK(write_file("big.bin", wbuf, n, 1000u) == (int)n, "all bytes are taken");
+    CHECK(file_size("big.bin") == (int)n, "the size is published");
+    CHECK(file_is("big.bin", wbuf, n), "the data reads back");
+    fs_entry_t e;
+    CHECK(get_entry("big.bin", &e) && e.block_count == 4u, "four clusters in the chain");
+    CHECK(fs_free_bytes() == fs_total_bytes() - 4u * FS_CLUSTER_SIZE, "four clusters used");
 
-    int rfd = fs_open("big.bin", VFS_O_RDONLY);
-    CHECK(rfd >= 0, "read open must succeed");
-    static uint8_t rbuf[FS_MAX_FILE_DATA];
-    int r = fs_read(rfd, rbuf, FS_MAX_FILE_DATA);
-    CHECK(r == (int)FS_MAX_FILE_DATA, "full-sector read must return all bytes");
-    CHECK(memcmp(rbuf, wbuf, FS_MAX_FILE_DATA) == 0,
-          "read data must match written data for full sector");
-    fs_close(rfd);
+    fs_init();
+    CHECK(file_is("big.bin", wbuf, n), "and again after a reboot");
+    CHECK(fs_free_bytes() == fs_total_bytes() - 4u * FS_CLUSTER_SIZE,
+          "free space is the same after a reboot");
 
     END_TEST();
 }
 
 /* -------------------------------------------------------------------------
- * test_write_over_max_fails
- * Writing more bytes than FS_MAX_FILE_DATA must be rejected.
+ * test_fill_until_full
+ * Writing past the free space is a short write, then -1.  The bytes taken
+ * are committed, and deleting the file gives every cluster back.
  * ------------------------------------------------------------------------- */
-static void test_write_over_max_fails(void)
+static void test_fill_until_full(void)
 {
-    BEGIN_TEST(write_over_max_file_size_fails);
+    BEGIN_TEST(fill_until_full_then_delete);
     fs_reset();
 
-    int fd = fs_open("overflow.txt", VFS_O_CREAT | VFS_O_WRONLY | VFS_O_TRUNC);
-    CHECK(fd >= 0, "open must succeed");
+    static uint8_t fill[FS_CLUSTERS * FS_CLUSTER_SIZE + 4096u];
+    uint32_t total = fs_total_bytes();
+    pattern(fill, (uint32_t)sizeof(fill), 2u);
 
-    /* Write the full sector first. */
-    static uint8_t fill[FS_MAX_FILE_DATA];
-    memset(fill, 0xAA, FS_MAX_FILE_DATA);
-    int w1 = fs_write(fd, fill, FS_MAX_FILE_DATA);
-    CHECK(w1 == (int)FS_MAX_FILE_DATA, "first write (full sector) must succeed");
+    int fd = fs_open("fill.bin", VFS_O_CREAT | VFS_O_WRONLY | VFS_O_TRUNC);
+    int w  = fs_write(fd, fill, (uint32_t)sizeof(fill));
+    CHECK(w == (int)total, "the write stops at the size of the filesystem");
+    CHECK(fs_free_bytes() == 0u, "nothing is free while it is open");
+    CHECK(fs_write(fd, fill, 1u) == -1, "the next write takes nothing");
+    CHECK(fs_close(fd) == 0, "close commits what was taken");
+    CHECK(file_is("fill.bin", fill, total), "and it reads back");
 
-    /* Any further write must fail — no space remaining. */
-    uint8_t extra = 0xFF;
-    int w2 = fs_write(fd, &extra, 1u);
-    CHECK(w2 == -1, "write past end of file capacity must return -1");
-    fs_close(fd);
+    /* Copy on write: with no free cluster even overwriting one byte fails. */
+    fd = fs_open("fill.bin", VFS_O_WRONLY);
+    CHECK(fs_write(fd, fill, 1u) == -1, "an overwrite needs a free cluster");
+    CHECK(fs_close(fd) == 0, "a close with nothing written is fine");
+
+    CHECK(fs_delete("fill.bin") == 0, "delete");
+    CHECK(fs_free_bytes() == total, "every cluster is free again");
+    fs_init();
+    CHECK(fs_free_bytes() == total, "also after a reboot");
+
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
+ * test_overwrite_copy_on_write
+ * Overwriting the start of a file (no truncate, no append) changes those
+ * bytes only.  Readers see the old file until close, and the clusters the
+ * old file alone used come back afterwards.
+ * ------------------------------------------------------------------------- */
+static void test_overwrite_copy_on_write(void)
+{
+    BEGIN_TEST(overwrite_copy_on_write);
+    fs_reset();
+
+    static uint8_t old_data[2u * FS_CLUSTER_SIZE + 500u];
+    static uint8_t new_data[sizeof(old_data)];
+    uint32_t n = (uint32_t)sizeof(old_data);
+    pattern(old_data, n, 3u);
+    write_file("cow.bin", old_data, n, n);
+    fs_entry_t before;
+    get_entry("cow.bin", &before);
+    uint32_t free0 = fs_free_bytes();
+
+    /* Change 100 bytes in the second sector of the file. */
+    memcpy(new_data, old_data, n);
+    for (uint32_t i = 0u; i < 100u; i++) new_data[FS_BLOCK_SIZE + 10u + i] ^= 0x5Au;
+
+    int r = fs_open("cow.bin", VFS_O_RDONLY);
+    uint8_t first[16];
+    CHECK(fs_read(r, first, sizeof(first)) == 16, "a reader is part way in");
+
+    int w = fs_open("cow.bin", VFS_O_RDWR);
+    uint8_t skip[FS_BLOCK_SIZE + 10u];
+    CHECK(fs_read(w, skip, sizeof(skip)) == (int)sizeof(skip), "the writer reads up to the change");
+    CHECK(fs_write(w, new_data + FS_BLOCK_SIZE + 10u, 100u) == 100, "and overwrites 100 bytes");
+    CHECK(fs_free_bytes() == free0 - FS_CLUSTER_SIZE, "one new cluster is taken");
+    CHECK(file_is("cow.bin", old_data, n), "other fds still see the old file");
+    CHECK(fs_close(w) == 0, "close commits");
+
+    CHECK(file_is("cow.bin", new_data, n), "a new reader sees the change");
+    CHECK(file_size("cow.bin") == (int)n, "the size is unchanged");
+    CHECK(fs_free_bytes() == free0, "the old cluster was freed");
+    fs_entry_t after;
+    get_entry("cow.bin", &after);
+    CHECK(after.block_count == before.block_count, "same number of clusters");
+
+    /* The reader opened before the commit goes on in the new file. */
+    uint8_t rest[sizeof(old_data)];
+    uint32_t got = 0u;
+    int k;
+    while ((k = fs_read(r, rest + got, 777u)) > 0) got += (uint32_t)k;
+    CHECK(got == n - 16u && memcmp(rest, new_data + 16, n - 16u) == 0,
+          "an older reader continues in the committed file");
+    fs_close(r);
+
+    fs_init();
+    CHECK(file_is("cow.bin", new_data, n), "the change survives a reboot");
+
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
+ * test_trunc_frees_clusters
+ * Truncating a big file to a small one frees the clusters it no longer uses.
+ * ------------------------------------------------------------------------- */
+static void test_trunc_frees_clusters(void)
+{
+    BEGIN_TEST(trunc_frees_clusters);
+    fs_reset();
+
+    static uint8_t data[3u * FS_CLUSTER_SIZE];
+    pattern(data, (uint32_t)sizeof(data), 4u);
+    write_file("t.bin", data, (uint32_t)sizeof(data), 4096u);
+    CHECK(fs_free_bytes() == fs_total_bytes() - 3u * FS_CLUSTER_SIZE, "three clusters used");
+
+    write_file("t.bin", data, 10u, 10u);
+    CHECK(file_is("t.bin", data, 10u), "the short file reads back");
+    CHECK(fs_free_bytes() == fs_total_bytes() - FS_CLUSTER_SIZE, "one cluster used");
 
     END_TEST();
 }
@@ -496,6 +731,39 @@ static void test_append_adds_to_end(void)
 }
 
 /* -------------------------------------------------------------------------
+ * test_append_across_cluster
+ * Appending to a file whose last cluster is part full fills it and goes on
+ * into a new one; the earlier clusters are not copied.
+ * ------------------------------------------------------------------------- */
+static void test_append_across_cluster(void)
+{
+    BEGIN_TEST(append_across_cluster_boundary);
+    fs_reset();
+
+    static uint8_t data[2u * FS_CLUSTER_SIZE + 300u];
+    uint32_t n1 = FS_CLUSTER_SIZE + FS_CLUSTER_SIZE / 2u;
+    uint32_t n  = (uint32_t)sizeof(data);
+    pattern(data, n, 5u);
+    write_file("log.txt", data, n1, n1);
+    fs_entry_t before;
+    get_entry("log.txt", &before);
+
+    int w = fs_open("log.txt", VFS_O_WRONLY | VFS_O_APPEND);
+    CHECK(fs_write(w, data + n1, n - n1) == (int)(n - n1), "append takes all of it");
+    CHECK(fs_close(w) == 0, "close commits");
+    CHECK(file_is("log.txt", data, n), "the file is both parts");
+
+    fs_entry_t after;
+    get_entry("log.txt", &after);
+    CHECK(after.start_block == before.start_block, "the first cluster is kept, not copied");
+    CHECK(after.block_count == clusters_for(n), "the chain has grown");
+    CHECK(fs_free_bytes() == fs_total_bytes() - clusters_for(n) * FS_CLUSTER_SIZE,
+          "no cluster leaked");
+
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
  * test_open_rdonly_write_fails
  * fs_write on a read-only fd must return -1.
  * ------------------------------------------------------------------------- */
@@ -592,80 +860,271 @@ static void test_metadata_change_keeps_pending_write(void)
 
 
 /* -------------------------------------------------------------------------
- * Helpers for the raw superblock in mock flash
+ * make_old_fs — write a version-1 or -2 filesystem straight into blank mock
+ * flash: file i (named "o<i>", contents pattern i, sizes[i] bytes) in
+ * sector i + 1.  max_files is recorded in version 2 only.
  * ------------------------------------------------------------------------- */
-#define RAW_SB  ((uint32_t *)mock_flash_buf)   /* superblock sector, as words */
-
-/* Rewrite the on-flash superblock in the version-1 layout (no max_files:
- * entries start at byte 12) with an erased tail, as an older build left it. */
-static void make_v1_superblock(void)
+static void make_old_fs(uint32_t version, uint32_t max_files, uint32_t n, const uint32_t *sizes)
 {
-    uint8_t sector[FS_BLOCK_SIZE];
-    memset(sector, 0xFF, sizeof(sector));
-    memcpy(sector, mock_flash_buf, 12u);                    /* magic, version, count */
-    memcpy(sector + 12u, mock_flash_buf + 16u,
-           sizeof(fs_entry_t) * FS_MAX_FILES - sizeof(fs_entry_t));  /* all but the last */
-    ((uint32_t *)sector)[1] = 1u;
-    memcpy(mock_flash_buf, sector, sizeof(sector));
+    mock_flash_init();
+    uint8_t *sb = mock_flash_buf;
+    uint32_t hdr = (version == 1u) ? 12u : 16u;
+    ((uint32_t *)(void *)sb)[0] = FS_SUPERBLOCK_MAGIC;
+    ((uint32_t *)(void *)sb)[1] = version;
+    ((uint32_t *)(void *)sb)[2] = n;
+    if (version == 2u) ((uint32_t *)(void *)sb)[3] = max_files;
+    for (uint32_t i = 0u; i < n; i++) {
+        fs_entry_t e;
+        memset(&e, 0, sizeof(e));
+        e.used = true;
+        snprintf(e.name, sizeof(e.name), "o%u", (unsigned)i);
+        e.size        = sizes[i];
+        e.start_block = i;
+        e.block_count = 1u;
+        memcpy(sb + hdr + i * sizeof(fs_entry_t), &e, sizeof(e));
+        pattern(SECTOR(1u + i), sizes[i], 10u + i);
+    }
+}
+
+static bool old_file_ok(uint32_t i, uint32_t size)
+{
+    static uint8_t want[FS_BLOCK_SIZE];
+    char name[FS_NAME_MAX];
+    snprintf(name, sizeof(name), "o%u", (unsigned)i);
+    pattern(want, size, 10u + i);
+    return file_is(name, want, size);
 }
 
 /* -------------------------------------------------------------------------
- * test_v1_superblock_converted  (#31)
- * A version-1 table has no max_files field.  It mounts with its files and
- * is written back as version 2.
+ * test_v2_converted  (format version 3)
+ * A version-2 filesystem keeps every file.  With one-sector clusters each
+ * stays where it is; with bigger ones it is copied.  The old directory in
+ * sector 0 stays until the new one is committed to copy B.
  * ------------------------------------------------------------------------- */
-static void test_v1_superblock_converted(void)
+static void test_v2_converted(void)
 {
-    BEGIN_TEST(v1_superblock_converted_in_place);
-    fs_reset();
-
-    const uint8_t data[5] = { 'h','e','l','l','o' };
-    int w = fs_open("old.txt", VFS_O_CREAT | VFS_O_WRONLY | VFS_O_TRUNC);
-    fs_write(w, data, 5u);
-    fs_close(w);
-    make_v1_superblock();
+    BEGIN_TEST(v2_filesystem_converted);
+    const uint32_t sizes[5] = { 5u, 0u, 4096u, 1000u, 1u };
+    make_old_fs(2u, FS_MAX_FILES, 5u, sizes);
 
     fs_init();
-    CHECK(count_files() == 1, "the v1 file must survive the conversion");
-    CHECK(file_size("old.txt") == 5, "with its size");
-    uint8_t buf[5] = {0};
-    int r = fs_open("old.txt", VFS_O_RDONLY);
-    CHECK(fs_read(r, buf, 5u) == 5 && memcmp(buf, data, 5) == 0, "and its data");
-    fs_close(r);
-    CHECK(RAW_SB[1] == FS_VERSION && RAW_SB[3] == FS_MAX_FILES,
-          "the table must be written back as version 2");
+    CHECK(count_files() == 5, "all five files are kept");
+    bool ok = true;
+    for (uint32_t i = 0u; i < 5u; i++) ok = ok && old_file_ok(i, sizes[i]);
+    CHECK(ok, "with their sizes and data");
+    CHECK(dir_copy(1)->magic == FS_SUPERBLOCK_MAGIC && dir_copy(1)->version == FS_VERSION,
+          "the new directory is in copy B");
+    CHECK(((uint32_t *)(void *)SECTOR(0u))[1] == 2u, "sector 0 still holds the old one");
+    fs_entry_t e;
+    get_entry("o2", &e);
+    if (FS_CLUSTER_SECTORS == 1u) {
+        CHECK(e.start_block == 2u, "one-sector clusters: converted in place");
+    } else {
+        CHECK(1u + e.start_block * FS_CLUSTER_SECTORS > FS_MAX_FILES,
+              "bigger clusters: copied past the old files");
+    }
+    CHECK(fs_free_bytes() == fs_total_bytes() - 4u * FS_CLUSTER_SIZE,
+          "four clusters used (the empty file has none)");
+
+    fs_init();
+    CHECK(count_files() == 5, "the next boot mounts it without converting again");
+
+    /* The next directory write goes to copy A, over the old superblock. */
+    fs_close(fs_open("new", VFS_O_CREAT | VFS_O_WRONLY));
+    CHECK(dir_copy(0)->version == FS_VERSION, "copy A is version 3 now");
+    fs_init();
+    CHECK(count_files() == 6 && old_file_ok(3u, sizes[3]), "and everything mounts");
 
     END_TEST();
 }
 
 /* -------------------------------------------------------------------------
- * test_other_max_files_converted  (#31)
- * A table written with a larger FS_MAX_FILES (garbage past our end) or a
- * smaller one keeps only the entries that are valid here.
+ * test_v1_and_other_max_files_converted  (#31)
+ * A version-1 table (no max_files) converts with its files.  A version-2
+ * table from a build with fewer slots drops the entries past its end, and
+ * one with more slots keeps only valid entries.
  * ------------------------------------------------------------------------- */
-static void test_other_max_files_converted(void)
+static void test_v1_and_other_max_files_converted(void)
 {
-    BEGIN_TEST(other_max_files_table_converted);
-    fs_reset();
+    BEGIN_TEST(v1_and_other_max_files_converted);
+    const uint32_t sizes[3] = { 5u, 6u, 7u };
 
-    const char *names[3] = { "f0", "f1", "f2" };
-    for (int i = 0; i < 3; i++) {
-        fs_close(fs_open(names[i], VFS_O_CREAT | VFS_O_WRONLY));
-    }
+    make_old_fs(1u, 0u, 3u, sizes);
+    fs_init();
+    CHECK(count_files() == 3 && old_file_ok(1u, 6u), "a v1 table converts with its files");
 
-    /* As if written by a build with 2 slots: f2 (slot 2) is past its end. */
-    RAW_SB[3] = 2u;
+    make_old_fs(2u, 2u, 3u, sizes);
     fs_init();
     CHECK(count_files() == 2, "entries past the old table end are dropped");
-    CHECK(file_size("f2") == -1, "f2 is gone");
-    CHECK(RAW_SB[3] == FS_MAX_FILES, "the table is written back with our size");
+    CHECK(file_size("o2") == -1, "o2 is gone");
+    CHECK(cur_dir()->max_files == FS_MAX_FILES, "the table is written back with our size");
 
-    /* As if written by a build with more slots than ours: the extra
-     * entries (here: erased 0xFF bytes) must not be read as files. */
-    RAW_SB[3] = FS_MAX_FILES + 16u;
+    make_old_fs(2u, FS_MAX_FILES + 16u, 3u, sizes);
     fs_init();
-    CHECK(count_files() == 2, "a larger table keeps the valid entries only");
-    CHECK(RAW_SB[3] == FS_MAX_FILES, "and is written back with our size");
+    CHECK(count_files() == 3, "a larger table keeps the valid entries only");
+
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
+ * test_v3_other_max_files_converted
+ * A version-3 directory written with fewer slots drops the entries past
+ * its end; their clusters are freed.
+ * ------------------------------------------------------------------------- */
+static void test_v3_other_max_files_converted(void)
+{
+    BEGIN_TEST(v3_other_max_files_converted);
+    fs_reset();
+    uint8_t d[10];
+    pattern(d, 10u, 6u);
+    write_file("f0", d, 10u, 10u);
+    write_file("f1", d, 10u, 10u);
+    write_file("f2", d, 10u, 10u);
+
+    fs_superblock_t *cd = cur_dir();
+    cd->max_files = 2u;
+    fix_dir_crc(cd);
+    fs_init();
+    CHECK(count_files() == 2 && file_size("f2") == -1, "f2 (slot 2) is dropped");
+    CHECK(file_is("f1", d, 10u), "f1 is kept");
+    CHECK(fs_free_bytes() == fs_total_bytes() - 2u * FS_CLUSTER_SIZE, "f2's cluster is free");
+    CHECK(cur_dir()->max_files == FS_MAX_FILES, "written back with our size");
+
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
+ * test_other_cluster_size_formats
+ * Clusters of another size do not line up with ours: mount formats.
+ * ------------------------------------------------------------------------- */
+static void test_other_cluster_size_formats(void)
+{
+    BEGIN_TEST(other_cluster_size_formats);
+    fs_reset();
+    write_file("x", (const uint8_t *)"x", 1u, 1u);
+
+    fs_superblock_t *cd = cur_dir();
+    cd->cluster_sectors = (uint16_t)(FS_CLUSTER_SECTORS + 1u);
+    fix_dir_crc(cd);
+    fs_init();
+    CHECK(count_files() == 0, "the filesystem is formatted");
+    fs_init();
+    CHECK(count_files() == 0 && fs_free_bytes() == fs_total_bytes(),
+          "and the format is what mounts next");
+
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
+ * test_broken_chain_dropped
+ * Mount checks every chain.  A loop (or a chain shared with another file)
+ * drops that file only, and its clusters come back.
+ * ------------------------------------------------------------------------- */
+static void test_broken_chain_dropped(void)
+{
+    BEGIN_TEST(broken_chain_dropped);
+    fs_reset();
+    static uint8_t data[2u * FS_CLUSTER_SIZE];
+    pattern(data, (uint32_t)sizeof(data), 7u);
+    write_file("good", data, 10u, 10u);
+    write_file("loop", data, (uint32_t)sizeof(data), 4096u);
+    fs_entry_t e;
+    get_entry("loop", &e);
+
+    raw_table_t *t = cur_table();
+    t->next[t->next[e.start_block]] = (uint16_t)e.start_block;   /* 2nd -> 1st */
+    fix_table_crc(t);
+    fs_init();
+    CHECK(file_size("loop") == -1, "the looping file is dropped");
+    CHECK(file_is("good", data, 10u), "the other file is kept");
+    CHECK(fs_free_bytes() == fs_total_bytes() - FS_CLUSTER_SIZE, "its clusters are free");
+
+    /* A table copy whose CRC fails is not used. */
+    write_file("loop", data, (uint32_t)sizeof(data), 4096u);
+    t = cur_table();
+    t->next[0] ^= 1u;            /* no fix_table_crc() */
+    fs_init();
+    CHECK(file_size("loop") == -1 && file_size("good") == -1,
+          "with no valid table no chain can be followed");
+    CHECK(fs_free_bytes() == fs_total_bytes(), "and nothing leaks");
+
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
+ * test_power_cut_during_write
+ * Cut the power after every possible number of flash writes during an
+ * overwrite of a multi-cluster file, then reboot.  The file must be the old
+ * one or the new one, whole, and no cluster may leak.
+ * ------------------------------------------------------------------------- */
+static void test_power_cut_during_write(void)
+{
+    BEGIN_TEST(power_cut_during_write);
+
+    static uint8_t old_data[2u * FS_CLUSTER_SIZE + 700u];
+    static uint8_t new_data[2u * FS_CLUSTER_SIZE + 1700u];
+    pattern(old_data, (uint32_t)sizeof(old_data), 8u);
+    pattern(new_data, (uint32_t)sizeof(new_data), 9u);
+
+    bool all_ok = true, saw_old = false, saw_new = false;
+    for (long cut = 0; cut < 200 && !saw_new; cut++) {
+        mock_flash_init();
+        fs_init();
+        write_file("keep", (const uint8_t *)"keep", 4u, 4u);
+        write_file("f", old_data, (uint32_t)sizeof(old_data), 3000u);
+
+        mock_flash_power_cut(cut);
+        int fd = fs_open("f", VFS_O_WRONLY);   /* overwrite and grow */
+        fs_write(fd, new_data, (uint32_t)sizeof(new_data));
+        fs_close(fd);
+        mock_flash_power_cut(-1);
+
+        fs_init();                             /* reboot */
+        bool is_old = file_is("f", old_data, (uint32_t)sizeof(old_data));
+        bool is_new = file_is("f", new_data, (uint32_t)sizeof(new_data));
+        uint32_t used = clusters_for(is_new ? (uint32_t)sizeof(new_data)
+                                            : (uint32_t)sizeof(old_data)) + 1u;
+        if (!(is_old || is_new) || !file_is("keep", (const uint8_t *)"keep", 4u) ||
+            fs_free_bytes() != fs_total_bytes() - used * FS_CLUSTER_SIZE) {
+            printf("    power cut after %ld writes: old %d new %d free %u\n",
+                   cut, is_old, is_new, (unsigned)fs_free_bytes());
+            all_ok = false;
+        }
+        saw_old = saw_old || is_old;
+        saw_new = saw_new || is_new;
+    }
+    CHECK(all_ok, "every power cut leaves the old or the new file, and no leak");
+    CHECK(saw_old && saw_new, "both outcomes were reached");
+
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
+ * test_power_cut_during_delete
+ * A delete is one commit too: after a cut the file is there or gone.
+ * ------------------------------------------------------------------------- */
+static void test_power_cut_during_delete(void)
+{
+    BEGIN_TEST(power_cut_during_delete);
+    static uint8_t data[FS_CLUSTER_SIZE + 10u];
+    pattern(data, (uint32_t)sizeof(data), 11u);
+
+    bool all_ok = true;
+    for (long cut = 0; cut < 6; cut++) {
+        mock_flash_init();
+        fs_init();
+        write_file("d", data, (uint32_t)sizeof(data), 4096u);
+        mock_flash_power_cut(cut);
+        fs_delete("d");
+        mock_flash_power_cut(-1);
+        fs_init();
+        bool there = file_is("d", data, (uint32_t)sizeof(data));
+        bool gone  = file_size("d") == -1 && fs_free_bytes() == fs_total_bytes();
+        if (!(there || gone)) {
+            all_ok = false;
+        }
+    }
+    CHECK(all_ok, "the file is whole or gone");
 
     END_TEST();
 }
@@ -762,8 +1221,9 @@ static void test_close_programs_only_used_pages(void)
     fs_write(w, (const uint8_t *)"ten bytes!", 10u);
     fs_close(w);
 
-    /* tiny.txt is in slot 0, so its data is sector 1 of the mock region. */
-    const uint8_t *sector = mock_flash_buf + FS_BLOCK_SIZE;
+    fs_entry_t e;
+    get_entry("tiny.txt", &e);
+    const uint8_t *sector = SECTOR(1u + e.start_block * FS_CLUSTER_SECTORS);
     CHECK(memcmp(sector, "ten bytes!", 10) == 0, "the data is on flash");
     bool erased = true;
     for (uint32_t i = FLASH_PAGE_SIZE; i < FS_BLOCK_SIZE; i++) {
@@ -813,7 +1273,8 @@ static void test_reopen_after_close_starts_at_zero(void)
  * ------------------------------------------------------------------------- */
 int main(void)
 {
-    printf("picoOS filesystem — unit tests\n");
+    printf("picoOS filesystem — unit tests (%u clusters of %u KB)\n",
+           (unsigned)FS_CLUSTERS, (unsigned)(FS_CLUSTER_SIZE / 1024u));
     printf("================================\n\n");
 
     test_format_creates_valid_superblock();
@@ -821,8 +1282,10 @@ int main(void)
     test_corrupt_superblock_triggers_reformat();
     test_create_file_persists_metadata();
     test_write_read_small();
-    test_write_read_max();
-    test_write_over_max_fails();
+    test_write_read_multi_cluster();
+    test_fill_until_full();
+    test_overwrite_copy_on_write();
+    test_trunc_frees_clusters();
     test_read_eof_returns_zero();
     test_delete_removes_file();
     test_delete_reclaims_slot();
@@ -831,12 +1294,18 @@ int main(void)
     test_file_name_too_long_rejected();
     test_trunc_zeroes_content();
     test_append_adds_to_end();
+    test_append_across_cluster();
     test_open_rdonly_write_fails();
     test_scratch_owner_enforces_single_writer();
     test_reopen_after_close_starts_at_zero();
     test_metadata_change_keeps_pending_write();
-    test_v1_superblock_converted();
-    test_other_max_files_converted();
+    test_v2_converted();
+    test_v1_and_other_max_files_converted();
+    test_v3_other_max_files_converted();
+    test_other_cluster_size_formats();
+    test_broken_chain_dropped();
+    test_power_cut_during_write();
+    test_power_cut_during_delete();
     test_reader_sees_committed_file();
     test_deleted_file_fd_goes_stale();
     test_close_programs_only_used_pages();

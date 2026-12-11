@@ -14,14 +14,13 @@
 /*
  * tests/fs/mock_flash.c — RAM-backed flash for host-native fs.c tests.
  *
- * Layout of mock_flash_buf (each row = one FS_BLOCK_SIZE sector):
+ * mock_flash_buf holds the whole FS region, FS_FLASH_SIZE bytes: the
+ * layout is in fs.h (directory copy A in sector 0, the data clusters, then
+ * directory copy B and the two table copies).
  *
- *   mock_flash_buf[0]                       : superblock
- *   mock_flash_buf[FS_BLOCK_SIZE]           : file index 0 data
- *   mock_flash_buf[2*FS_BLOCK_SIZE]         : file index 1 data
- *   ...
- *   mock_flash_buf[FS_MAX_FILES*FS_BLOCK_SIZE] : file index (FS_MAX_FILES-1) data
- *
+ * mock_flash_power_cut(n) lets the next n erase/program calls happen and
+ * drops every one after that, as if the power went: the test then "reboots"
+ * with fs_init() and checks what survived.
  * host_xip_base is set so that XIP_BASE + FS_FLASH_OFFSET == mock_flash_buf.
  * All flash_range_erase / flash_range_program calls receive absolute offsets
  * from the START of flash (same convention as the real RP2040 SDK).
@@ -42,8 +41,29 @@ uintptr_t host_xip_base;
 
 uint8_t *mock_flash_buf = NULL;
 
-/* Total bytes needed: superblock sector + one sector per file. */
-#define MOCK_FLASH_BYTES  ((1u + FS_MAX_FILES) * FS_BLOCK_SIZE)
+#define MOCK_FLASH_BYTES  FS_FLASH_SIZE
+
+static long ops_left = -1;   /* -1: power stays on */
+unsigned long mock_flash_ops;
+
+void mock_flash_power_cut(long ops)
+{
+    ops_left = ops;
+}
+
+/* Does this erase/program reach the flash? */
+static int powered(void)
+{
+    mock_flash_ops++;
+    if (ops_left < 0) {
+        return 1;
+    }
+    if (ops_left == 0) {
+        return 0;
+    }
+    ops_left--;
+    return 1;
+}
 
 void mock_flash_init(void)
 {
@@ -54,6 +74,8 @@ void mock_flash_init(void)
 
     /* Erased flash reads as 0xFF. */
     memset(mock_flash_buf, 0xFF, MOCK_FLASH_BYTES);
+    ops_left       = -1;
+    mock_flash_ops = 0u;
 
     /* XIP arithmetic in fs.c: XIP_BASE + FS_FLASH_OFFSET + sector_offset.
      * We want that to resolve to mock_flash_buf[sector_offset].
@@ -92,12 +114,14 @@ static void check_range(const char *what, uint32_t offset, size_t count, size_t 
 void flash_range_erase(uint32_t offset, size_t count)
 {
     check_range("erase", offset, count, FS_BLOCK_SIZE);
+    if (!powered()) return;
     memset(mock_flash_buf + (offset - FS_FLASH_OFFSET), 0xFF, count);
 }
 
 void flash_range_program(uint32_t offset, const uint8_t *data, size_t count)
 {
     check_range("program", offset, count, FLASH_PAGE_SIZE);
+    if (!powered()) return;
     uint8_t *dst = mock_flash_buf + (offset - FS_FLASH_OFFSET);
     for (size_t i = 0; i < count; i++) {
         dst[i] &= data[i];

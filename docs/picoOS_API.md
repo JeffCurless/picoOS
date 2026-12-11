@@ -586,7 +586,7 @@ int vfs_close(int fd);
 |----------|---------|
 | `vfs_open` | A descriptor `>= 0`, or -1 |
 | `vfs_read` | Bytes read; 0 at the end of a file, or when a device has no data; -1 on error |
-| `vfs_write` | Bytes written, which is fewer than `n` if the file reaches 4 KB; -1 on error, or if the file is already full |
+| `vfs_write` | Bytes written, which is fewer than `n` if the filesystem fills up; -1 on error, or if nothing could be written |
 | `vfs_close` | 0, or -1 if the fd is bad or the data could not be written to flash |
 
 Always check `vfs_write` **and** `vfs_close`.  There is no seek: each descriptor reads or
@@ -1319,11 +1319,20 @@ dev_ioctl(DEV_FLASH, IOCTL_FLASH_GET_UID, uid);    // unique ID of the flash chi
 
 Include: `src/kernel/fs.h` (or use VFS paths — preferred for read/write).
 
-The filesystem is flash-backed: it starts 1 MB into flash and is 1 MB long on RP2040
-boards (3 MB on RP2350).  Each file gets one 4 KB sector, so a file holds at most 4 KB.
-Reads come straight from XIP flash.  Writes are buffered in a single 4 KB RAM buffer and
-committed to flash on `vfs_close()`, so only one file can be open for writing at a time.
+The filesystem is flash-backed: it starts 1 MB into flash and takes the rest of it, less
+the last 12 KB, where BTstack keeps its pairing keys: about 1 MB on RP2040 boards, 3 MB on
+RP2350 and 15 MB on the Pimoroni Pico Plus 2 W.  A file is a
+chain of clusters (4 KB; 8 KB on the Plus 2 W) linked by an allocation table that fits in
+one 4 KB sector, so a file can use all the free space (`ls` shows it).
+
+Reads come straight from XIP flash.  Writes go through a single 4 KB RAM buffer, a sector
+at a time, into clusters the file does not use yet (copy on write), so only one file can
+be open for writing at a time.  `vfs_close()` commits: the table and then the directory,
+each to the second of its two copies.  Until then every other reader sees the old file;
+if the power fails before the commit, the old file is still there, whole.
 **Flash writes briefly pause both cores** (via `flash_safe_execute()`).
+
+Free space: `fs_free_bytes()` and `fs_total_bytes()`.
 
 ### Reading and Writing Files via VFS (preferred)
 
@@ -1355,6 +1364,9 @@ fs_delete("myfile.txt");  // returns 0 on success, -1 if not found
 
 // Delete every file
 fs_format();
+
+// Space left
+shell_print("%u of %u bytes free\r\n", (unsigned)fs_free_bytes(), (unsigned)fs_total_bytes());
 ```
 
 The callback runs while the filesystem is locked.  It may print, but it must not open,
@@ -1368,8 +1380,8 @@ typedef struct {
     bool     used;
     char     name[FS_NAME_MAX];   /* 16 bytes: max 15-char name + NUL */
     uint32_t size;                /* current file size in bytes        */
-    uint32_t start_block;
-    uint32_t block_count;
+    uint32_t start_block;         /* first cluster (FS_FAT_EOC if empty) */
+    uint32_t block_count;         /* clusters in the chain              */
 } fs_entry_t;
 ```
 
@@ -1378,9 +1390,22 @@ typedef struct {
 | Constant | Value | Meaning |
 |----------|-------|---------|
 | `FS_MAX_FILES` | 64 (RP2040) / 127 (RP2350) | Maximum number of files — set per-board by CMake |
-| `FS_MAX_FILE_DATA` | 4096 bytes | Maximum size per file |
 | `FS_NAME_MAX` | 16 | Filename buffer (15 chars + NUL); longer names are refused |
-| `FS_BLOCK_SIZE` | 4096 bytes | Flash erase sector size |
+| `FS_BLOCK_SIZE` | 4096 bytes | Flash erase sector size, and the size of the write buffer |
+| `FS_CLUSTER_SECTORS` | 1 / 2 (Plus 2 W) | Sectors per cluster: CMake picks the smallest that fits the table in one sector |
+| `FS_CLUSTERS` | 249 / 761 / 1916 | Clusters (RP2040 / RP2350 / Plus 2 W): the most a file, or all files, can use |
+| `FS_TABLE_MAX` | 2040 | Most clusters one table sector can hold |
+
+A file is limited only by free space.  RAM for the filesystem (static, no heap):
+
+| | RP2040 | RP2350 | Plus 2 W |
+|---|---|---|---|
+| Directory mirror | 2304 B | 4096 B | 4096 B |
+| Allocation table mirror (page-padded) | 768 B | 1792 B | 4096 B |
+| Write buffer `fs_buffer` | 4096 B | 4096 B | 4096 B |
+| Writer's cluster list `wchain` + `wnew` bits | 530 B | 1618 B | 4072 B |
+| Open fds (8), mutex and the rest | 190 B | 190 B | 190 B |
+| **Total** (measured, 0.8.0) | **7,888 B** | **11,792 B** | **16,550 B** |
 
 ---
 
@@ -1659,7 +1684,6 @@ Choose it with `task_create_thread_on()`, or set your own with
 | `VFS_MAX_OPEN` | 16 | Max simultaneous open VFS fds |
 | `FS_MAX_OPEN_FDS` | 8 | Max simultaneously open filesystem files |
 | `FS_MAX_FILES` | 64 / 127 | Max files — 64 on RP2040, 127 on RP2350 |
-| `FS_MAX_FILE_DATA` | 4096 | Max bytes per file |
 | `SHELL_MAX_CMDS` | 32 | Max registered shell commands |
 | `HEAP_SIZE` | 128 / 96 / 64 KB | Kernel heap: RP2350 / RP2040 / pico_w + Display Pack 2, and 8 KB more with the access point. CMake `PICOOS_HEAP_KB` |
 | `WIFI_MAX_SCAN_RESULTS` | 16 | Max WiFi scan results stored |

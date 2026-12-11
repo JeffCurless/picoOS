@@ -124,28 +124,35 @@ add_test(NAME bt COMMAND test_bt)
 # resolves to the mock buffer address and the flash function stubs in arch.h
 # are suppressed (letting mock_flash.c provide them instead).
 #
-# FS_MAX_FILES=8 limits the mock buffer to ~36 KB.
-# FS_FLASH_SIZE is set conservatively to cover the test filesystem region.
+# FS_MAX_FILES=8 and a 32-sector (128 KB) region keep the mock small and
+# make "filesystem full" quick to reach: 28 clusters of 4 KB.  test_fs_cs2
+# builds the same tests with 2-sector clusters (14 of 8 KB), the layout the
+# Pico Plus 2 W uses.
 # ---------------------------------------------------------------------------
-add_executable(test_fs
-    fs/test_fs.c
-    fs/mock_flash.c
-    ${KERNEL_SRC}/fs.c
-    ${KERNEL_SRC}/sync.c         # fs.c uses a kmutex_t
-    sync/mock_sched.c            # sched_* stubs + current_tcb for sync.c / fs.c
-)
-target_include_directories(test_fs PRIVATE
-    ${KERNEL_SRC}
-    ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/fs
-)
-target_compile_definitions(test_fs PRIVATE
-    HOST_TEST
-    FS_MAX_FILES=8
-    FS_FLASH_SIZE=40960
-)
-target_compile_options(test_fs PRIVATE ${TEST_FLAGS})
+foreach(t test_fs test_fs_cs2)
+    add_executable(${t}
+        fs/test_fs.c
+        fs/mock_flash.c
+        ${KERNEL_SRC}/fs.c
+        ${KERNEL_SRC}/sync.c         # fs.c uses a kmutex_t
+        sync/mock_sched.c            # sched_* stubs + current_tcb for sync.c / fs.c
+    )
+    target_include_directories(${t} PRIVATE
+        ${KERNEL_SRC}
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/fs
+    )
+    target_compile_definitions(${t} PRIVATE
+        HOST_TEST
+        FS_MAX_FILES=8
+        FS_FLASH_SIZE=131072
+    )
+    target_compile_options(${t} PRIVATE ${TEST_FLAGS} -fsanitize=address,undefined)
+    target_link_options(${t} PRIVATE -fsanitize=address,undefined)
+endforeach()
+target_compile_definitions(test_fs_cs2 PRIVATE FS_CLUSTER_SECTORS=2)
 add_test(NAME fs COMMAND test_fs)
+add_test(NAME fs_cs2 COMMAND test_fs_cs2)
 
 # ---------------------------------------------------------------------------
 # VFS routing layer tests
