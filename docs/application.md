@@ -425,7 +425,9 @@ if (fd >= 0) {
 
 Files survive a reboot.  The filesystem is stored in external QSPI flash
 starting at 1 MB from the base address; up to `FS_MAX_FILES` files (64 on
-RP2040, 127 on RP2350), 4 KB each.
+RP2040, 127 on RP2350), each as big as the free space allows (`ls` shows it:
+about 1 MB on RP2040, 3 MB on RP2350, 15 MB on the Pico Plus 2 W).  A write
+that does not fit returns fewer bytes than asked.
 
 Only **one file at a time** can be open for writing.  Opening a second write
 fd returns -1.  Always close the write fd before opening another.

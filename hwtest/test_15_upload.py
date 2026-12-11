@@ -6,6 +6,7 @@ status says which, and its text never runs as shell commands.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -62,12 +63,45 @@ def test_upload_refuses_what_cannot_be_stored(ctx: Context) -> None:
                                 ("a tab", b"a\tb\n", F),
                                 ("non-ASCII text", "caf\u00e9\n".encode(), F),
                                 ("a line of 128 characters", b"z" * 128, F),
-                                ("a file over 4096 bytes", b"w" * 99 + b"\n" + b"v\n" * 2000, F),
                                 ("a '.' line", b"a\n.\nb\n", F)):
         rc, out = _upload(p, content, dest)
         check(rc == 1 and "ERROR" in out, f"{what} is refused: {rc} {out[-200:]!r}")
     names = p.cmd("ls")
     check(F not in names and "my" not in names.split(), f"no file was made: {names!r}")
+
+
+def _free_kb(p: Pico) -> int:
+    """Free space from the footer of ls."""
+    m = re.search(r"(\d+) KB free of (\d+) KB", p.cmd("ls"))
+    check(m is not None, "ls ends with the free space")
+    assert m is not None
+    return int(m.group(1))
+
+
+def test_upload_large_file(ctx: Context) -> None:
+    """A file of several clusters (format 3, 0.8.0): uploads, reads back
+    exactly, survives a reboot, and its space comes back on rm."""
+    p = ctx.pico
+    body = [f"{i:05d} " + "abcdefghijklmnopqrstuvwxyz0123456789"[i % 36] * (i % 97)
+            for i in range(420)]                  # about 21 KB
+    text = "\n".join(body) + "\n"
+    free0 = _free_kb(p)
+    try:
+        rc, out = _upload(p, text.encode(), F)
+        check(rc == 0 and "Done" in out, f"a {len(text)}-byte upload succeeds: {out[-300:]!r}")
+        free1 = _free_kb(p)
+        check(free0 - free1 >= len(text) // 1024,
+              f"free space went down by the file: {free0} -> {free1} KB")
+        for when in ("after the upload", "after a reboot"):
+            since = p.start(f"cat {F}")
+            p.sync(timeout=30.0)
+            check("\n" + text in p.text_since(since).replace("\r\n", "\n"),
+                  f"cat shows the whole file {when}")
+            if when == "after the upload":
+                p.reboot()
+    finally:
+        p.cmd(f"rm {F}")
+    check(_free_kb(p) == free0, "rm gives the space back")
 
 
 def test_refused_upload_runs_nothing(ctx: Context) -> None:

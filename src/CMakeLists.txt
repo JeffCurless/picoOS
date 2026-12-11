@@ -2,8 +2,8 @@
 # Version
 # ---------------------------------------------------------------------------
 set(PICOOS_VERSION_MAJOR 0)
-set(PICOOS_VERSION_MINOR 7)
-set(PICOOS_VERSION_EDIT 4)
+set(PICOOS_VERSION_MINOR 8)
+set(PICOOS_VERSION_EDIT 0)
 
 message(STATUS "picoOS version        : ${PICOOS_VERSION_MAJOR}.${PICOOS_VERSION_MINOR}.${PICOOS_VERSION_EDIT}")
 
@@ -102,19 +102,46 @@ message(STATUS "picoOS LED shell      : ${PICOOS_LED_SHELL}")
 # (pico_sdk_init() must have run before PICO_RP2350/PICO_CYW43_SUPPORTED exist;
 #  both are set in the root CMakeLists.txt before add_subdirectory(src))
 # ---------------------------------------------------------------------------
-if(PICO_RP2350)
+#
+# The filesystem takes the flash past the first 1 MB, up to the last 12 KB.
+# Its allocation table is one 4 KB sector (at most 2040 clusters), so a
+# region of more than about 8 MB uses clusters of several sectors: the
+# Plus 2 W's gives 1916 clusters of 8 KB.  See src/kernel/fs.h.
+if(PICO_BOARD MATCHES "^pimoroni_pico_plus2")
+    set(PICOOS_PLATFORM_STR "RP2350B, dual ARM Cortex-M33 (150 MHz max)")
+    set(PICOOS_SRAM_STR     "520 KB (+ 8 MB PSRAM, unused)")
+    set(PICOOS_FLASH_STR    "16 MB QSPI (XIP)")
+    set(_picoos_fs_mb        15)                        # 16 MB total - 1 MB firmware (- 12 KB)
+    set(PICOOS_FS_MAX_FILES  127u)
+elseif(PICO_RP2350)
     set(PICOOS_PLATFORM_STR "RP2350, dual ARM Cortex-M33 (150 MHz max)")
     set(PICOOS_SRAM_STR     "520 KB")
     set(PICOOS_FLASH_STR    "4 MB QSPI (XIP)")
-    set(PICOOS_FS_FLASH_SIZE "(3u * 1024u * 1024u)")   # 3 MB (4 MB total - 1 MB firmware)
+    set(_picoos_fs_mb        3)                         # 4 MB total - 1 MB firmware (- 12 KB)
     set(PICOOS_FS_MAX_FILES  127u)
 else()
     set(PICOOS_PLATFORM_STR "RP2040, dual ARM Cortex-M0+ (133 MHz max)")
     set(PICOOS_SRAM_STR     "264 KB")
     set(PICOOS_FLASH_STR    "2 MB QSPI (XIP)")
-    set(PICOOS_FS_FLASH_SIZE "(1u * 1024u * 1024u)")   # 1 MB (2 MB total - 1 MB firmware)
+    set(_picoos_fs_mb        1)                         # 2 MB total - 1 MB firmware (- 12 KB)
     set(PICOOS_FS_MAX_FILES  64u)
 endif()
+# The last 12 KB of flash are left out of the filesystem: BTstack keeps its
+# pairing keys there (pico_btstack_flash_bank: the last two sectors on RP2040,
+# the two before the last one on RP2350) and erases them when Bluetooth
+# starts.  Left out on every board, so all builds for a board agree on the
+# layout.  bluetooth.c checks the two do not overlap.
+math(EXPR _picoos_fs_sectors_all "${_picoos_fs_mb} * 256 - 3")
+set(PICOOS_FS_FLASH_SIZE "(${_picoos_fs_sectors_all}u * 4096u)")
+
+# Sectors per cluster: the smallest that keeps the clusters within one table
+# sector.  (fs.h: clusters = (sectors - 4) / cluster_sectors <= 2040.)
+math(EXPR _picoos_fs_sectors "${_picoos_fs_sectors_all} - 4")
+math(EXPR PICOOS_FS_CLUSTER_SECTORS "(${_picoos_fs_sectors} + 2039) / 2040")
+math(EXPR _picoos_fs_clusters "${_picoos_fs_sectors} / ${PICOOS_FS_CLUSTER_SECTORS}")
+math(EXPR _picoos_fs_cluster_kb "${PICOOS_FS_CLUSTER_SECTORS} * 4")
+math(EXPR _picoos_fs_kb "${_picoos_fs_clusters} * ${_picoos_fs_cluster_kb}")
+message(STATUS "picoOS filesystem     : ${_picoos_fs_kb} KB, ${_picoos_fs_clusters} clusters of ${_picoos_fs_cluster_kb} KB")
 
 # Where the filesystem begins in flash (1 MB); the firmware must end before it.
 set(PICOOS_FS_FLASH_OFFSET 0x100000)
@@ -415,8 +442,15 @@ message(STATUS "picoOS -Werror        : ${PICOOS_WERROR}")
 #   pico_w  → picowos-v0.1.9       picowos_D-v0.1.9       picowos_D2-v0.1.9
 #   pico2   → pico2os-v0.1.9       pico2os_D-v0.1.9       pico2os_D2-v0.1.9
 #   pico2_w → pico2wos-v0.1.9      pico2wos_D-v0.1.9      pico2wos_D2-v0.1.9
+#   Plus 2 W→ pico2pwos-v0.1.9     pico2pwos_D-v0.1.9     pico2pwos_D2-v0.1.9
 # ---------------------------------------------------------------------------
+# The Pimoroni Plus 2 boards use their short names (pico2pw, pico2p).
 set(_board_clean "${PICO_BOARD}")
+if(PICO_BOARD STREQUAL "pimoroni_pico_plus2_w_rp2350")
+    set(_board_clean "pico2pw")
+elseif(PICO_BOARD STREQUAL "pimoroni_pico_plus2_rp2350")
+    set(_board_clean "pico2p")
+endif()
 string(REPLACE "_" "" _board_clean "${_board_clean}")
 if(PICOOS_DISPLAY_PACK2)
     set(_disp_suffix "_D2")
@@ -458,6 +492,7 @@ target_compile_definitions(picoos PRIVATE
     FS_FLASH_OFFSET=${PICOOS_FS_FLASH_OFFSET}u
     FS_FLASH_SIZE=${PICOOS_FS_FLASH_SIZE}
     FS_MAX_FILES=${PICOOS_FS_MAX_FILES}
+    FS_CLUSTER_SECTORS=${PICOOS_FS_CLUSTER_SECTORS}u
     HEAP_SIZE=${_picoos_heap_def}
     MAX_THREADS=${PICOOS_MAX_THREADS}
     MAX_PROCESSES=${PICOOS_MAX_PROCESSES}

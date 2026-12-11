@@ -112,9 +112,10 @@ Jeff Curless · November 2026
     - [12.4 Writing is careful](#s-12-4)
     - [12.5 Stopping the world](#s-12-5)
     - [12.6 Concurrency](#s-12-6)
-    - [12.7 What can go wrong](#s-12-7)
-    - [12.8 Try this](#s-12-8)
-    - [12.9 Think about it](#s-12-9)
+    - [12.7 Checking at mount](#s-12-7)
+    - [12.8 What can go wrong](#s-12-8)
+    - [12.9 Try this](#s-12-9)
+    - [12.10 Think about it](#s-12-10)
 - [Chapter 13 — The Shell](#ch-13)
     - [13.1 The read–parse–run loop](#s-13-1)
     - [13.2 Commands are data](#s-13-2)
@@ -222,12 +223,13 @@ By the end of this chapter you will have picoOS running on a Pico and a shell pr
 | A Linux, macOS or Windows (WSL2) computer | Builds and talks to the Pico over USB. |
 | Optional: Pimoroni Display Pack or Display Pack 2 | A small screen, four buttons and an RGB LED. |
 
-The four boards use two different chips:
+The four Raspberry Pi boards use two different chips, and picoOS also builds for one board from another maker:
 
 | Board | Chip | CPU cores | SRAM | Flash |
 | --- | --- | --- | --- | --- |
 | pico, picow | RP2040 | 2 × Cortex-M0+ | 264 KB | 2 MB |
 | pico2, pico2w | RP2350 | 2 × Cortex-M33 | 520 KB | 4 MB |
+| pico2pw (Pimoroni Pico Plus 2 W) | RP2350B | 2 × Cortex-M33 | 520 KB (+ 8 MB PSRAM, unused) | 16 MB |
 
 That is the whole computer. There is no disk, no memory management unit and no operating system until you put one there.
 
@@ -1443,7 +1445,7 @@ The table of open files is shared by every thread on both cores, so it is protec
 <a id="ch-12"></a>
 ## Chapter 12 — The Flash Filesystem
 
-The picoOS filesystem keeps files in the same flash chip that holds the program, so they survive a reboot. It is the simplest design that works: every file gets exactly one 4 KB sector, and a table in the first sector says which name lives where. Its interest lies in the hardware it has to cope with.
+The picoOS filesystem keeps files in the same flash chip that holds the program, so they survive a reboot. It is a small cousin of the FAT filesystem on every USB stick: a directory of names, a data area cut into **clusters**, and an **allocation table** that chains each file's clusters together. Its interest lies in the hardware it has to cope with, and in surviving a power cut halfway through a save.
 
 <a id="s-12-1"></a>
 ### 12.1 How flash behaves
@@ -1461,39 +1463,51 @@ You cannot change a single byte in place. To update a file, you must erase its w
 <a id="s-12-2"></a>
 ### 12.2 Layout
 
-The filesystem starts 1 MB into the flash, leaving the first megabyte for the program:
+The filesystem starts 1 MB into the flash, leaving the first megabyte for the program, and takes the rest: about 1 MB on a Pico, 3 MB on a Pico 2, 15 MB on a Pimoroni Pico Plus 2 W. Only the last 12 KB of flash are left out, because the Bluetooth stack keeps its pairing keys there. The first test run on a Pico W found that the hard way: Bluetooth erased those sectors at startup, which then held the filesystem's table, and the next boot dropped every file. The build now refuses to link if the two overlap.
 
-```
-flash offset 1 MB
-+-----------+-----------+-----------+-----     -+-----------+
-| sector 0  | sector 1  | sector 2  |   ...     | sector N  |
-| superblock| file 0    | file 1    |           | file N-1  |
-+-----------+-----------+-----------+-----     -+-----------+
-```
+![The filesystem in flash: directory copy A in sector 0, the data clusters, directory copy B, table copies A and B, then 12 KB left to BTstack](fs-layout.svg)
 
-Sector 0 holds the **superblock**: a magic number (`0x50494353`, "PICS"), a format version, a count, the number of slots, and one 32-byte entry per file slot — name, size, used flag. A name is 1 to 15 characters; a longer one is refused rather than cut short, because a shortened name would never match the full one again. File slot *i* always lives in sector *i* + 1. There are no directories and no file larger than 4 KB.
+The **directory** holds a magic number (`0x50494353`, "PICS"), a format version, a count, the number of slots, and one 32-byte entry per file slot: name, size, used flag, the file's first cluster, and how many clusters it has. A name is 1 to 15 characters; a longer one is refused rather than cut short, because a shortened name would never match the full one again. There are no directories inside it: one flat list.
 
-The number of slots is set per board: 64 on RP2040, 127 on RP2350. Why stop at 127? Because the superblock must fit in one sector: 16 + 127 × 32 = 4,080 bytes, and 128 would need 4,112.
+The number of slots is set per board: 64 on RP2040, 127 on RP2350. Why stop at 127? Because the directory must fit in one sector: its 32-byte header plus 127 × 32 is exactly 4,096 bytes.
 
-The superblock records its slot count so that a build with a different count does not read past the end of the table. Because file *i* lives in sector *i* + 1 whatever the count, a table from another build, or from the first format (version 1, before the count was stored), is converted in place when it is mounted, keeping every file that fits.
+The **allocation table** has one 16-bit number per cluster: `0xFFFF` if the cluster is free, `0xFFFE` if it is the last cluster of a file, and otherwise the number of the next cluster. A file of three clusters starting at cluster 5 might read `5 → 9 → 6 → end`. Free is `0xFFFF` on purpose: that is what erased flash reads, so an erased table is an empty one.
+
+The table is also kept to one sector. At two bytes per cluster that is about 2,040 clusters. On a Pico (249 clusters) and a Pico 2 (761) a cluster is one 4 KB sector. The Plus 2 W's 15 MB would need about 3,830 sectors, too many entries, so its build makes each cluster two sectors (8 KB): 1,916 clusters. The build picks the size from the size of the region; nothing else in the code changes. Bigger clusters waste more space at the end of each file: a 10-byte file takes a whole cluster.
+
+Why does a file need clusters at all? Version 2 of this filesystem, before picoOS 0.8.0, gave every file exactly one 4 KB sector: file *i* lived in sector *i* + 1, and no file could be larger than 4 KB. Mounting a version-2 filesystem converts it. With 4 KB clusters, old file *i* already sits in cluster *i*, so only the table and the directory are written: the conversion is the reason the table lives at the *end* of the region, where the old filesystem never wrote. With 8 KB clusters the sectors do not line up, and each file is copied into a cluster past the old ones.
 
 <a id="s-12-3"></a>
 ### 12.3 Reading is free
 
-Because flash is mapped at `0x1000_0000`, the filesystem reads a file with a `memcpy` from the right address. No driver call, no buffer. A copy of the superblock is also kept in SRAM, so finding a file never touches flash at all.
+Because flash is mapped at `0x1000_0000`, the filesystem reads a file with a `memcpy` from the right address. No driver call, no buffer. The sectors of one cluster are next to each other, so one copy can take a whole cluster. A copy of the directory and of the table is kept in SRAM, so finding a file and following its chain never touch flash at all.
+
+To read at a position, the filesystem must follow the chain from the first cluster. Each open descriptor remembers the last cluster it reached, so reading a file from start to end follows one link per cluster.
 
 <a id="s-12-4"></a>
 ### 12.4 Writing is careful
 
-Writes are collected in a 4 KB SRAM buffer, `fs_buffer`, and nothing touches flash until the file is closed. Until then the new data, and the new size, belong to the writer alone: any other descriptor on the file, and `ls`, still see the file as it is on flash. `fs_close()` then:
+Writes go through a 4 KB SRAM buffer, `fs_buffer`, which holds one sector of the file. When the writer moves on to the next sector, the buffered one is written to flash: erase, then program only the 256-byte pages that hold data, so a 10-byte file costs one page.
 
-1. Erases the file's sector.
-2. Programs it from the buffer: only the 256-byte pages that hold data, so a 10-byte file costs one page.
-3. Publishes the new size, and rewrites the superblock if the size changed.
+The new data never goes into a cluster the file on flash uses. This is **copy-on-write**. The first time the writer changes a cluster, it takes a free cluster and copies into it the parts of the old one it does not change. Appending to a file whose last cluster has room takes a new copy of that last cluster only; the earlier clusters stay shared. The writer keeps its own list of the file's clusters, `wchain[]`, as the file will be. Until the close, the old file is untouched, and every other descriptor on it, and `ls`, still see it as it was.
+
+Taking the free cluster at once, not at the close, means a full filesystem shows up where it can be handled: `vfs_write()` returns fewer bytes than asked. Even overwriting one byte needs a free cluster.
+
+`fs_close()` then **commits**:
+
+1. Writes the last buffered sector.
+2. Updates the table in SRAM (links the new list, frees the clusters only the old file used) and writes it to the table copy that is *not* the current one.
+3. Writes the directory, with the file's new first cluster, size and cluster count, to its spare copy. This copy names the table of step 2 by its sequence number.
+
+Step 3 is the **commit point**. Each copy of the directory and of the table carries a sequence number and a CRC. At boot, mount takes the newest directory copy whose CRC is right, and the table copy that directory names. A power cut before step 3 finishes leaves the old directory, which names the old table, and step 2 did not touch that one. So the old file is there, whole, and the clusters the writer took are free in that table: nothing is lost but the new version. A power cut during step 3 leaves a directory copy with a bad CRC, and the old one is used. After step 3, the new file is there.
+
+Deleting a file is a commit too: its chain is freed in the table, and the table and directory are written the same way. Its data sectors are not erased; a cluster is erased when it is next used. Creating an empty file writes only the directory, since it has no clusters yet.
 
 Opening with `VFS_O_TRUNC` counts as a change even if nothing is written, so closing commits the empty file. If a file is deleted while it is open, its descriptors stay allocated but every read and write on them fails; closing them frees them. Freeing them at once would let the next file opened reuse the slot, and the old descriptor would then read someone else's file.
 
-There is only one write buffer, so **only one file can be open for writing at a time**. A second writer gets an error. That costs a limitation and saves 4 KB of SRAM for each extra writer you do not support.
+There is only one write buffer and one `wchain[]`, so **only one file can be open for writing at a time**. A second writer gets an error.
+
+The RAM this costs is all static: the directory copy (2.3 KB on RP2040, 4 KB on RP2350), the table copy (2 bytes per cluster: 0.5 KB, 1.5 KB, 3.8 KB on the Plus 2 W), the 4 KB buffer, and the writer's list (another 2 bytes per cluster). About 7.7 KB on a Pico, 11.5 KB on a Pico 2, 16 KB on the Plus 2 W.
 
 <a id="s-12-5"></a>
 ### 12.5 Stopping the world
@@ -1519,25 +1533,36 @@ For the tens of milliseconds an erase takes, the entire Pico — both cores, USB
 The filesystem is protected by a `kmutex_t`. A mutex and not a spinlock, because a save takes milliseconds and other threads should sleep, not spin, while it runs. The host-native test build supplies a fake scheduler (`tests/sync/mock_sched.c`) so the same `fs.c` can be tested on your laptop.
 
 <a id="s-12-7"></a>
-### 12.7 What can go wrong
+### 12.7 Checking at mount
 
-Pull the power between step 1 and step 3 of a close. The sector is erased, but the superblock still says the file is, say, 900 bytes long. The next boot reads 900 bytes of `0xFF`. Real filesystems avoid this with a **journal** or **copy-on-write**: write the new version somewhere else first, then flip one small pointer at the end.
+Copy-on-write makes a crash safe, but something must still notice what a crash, or a bug, leaves behind. Every mount runs a small **consistency check** (an *fsck*, after the Unix tool):
 
-The superblock is also rewritten on every save that changes a file's size, and every create and delete. It will wear out long before the file sectors do. Spreading writes across sectors is called **wear levelling**, and every SD card and SSD does it in its controller.
+- Each file's chain must run exactly as many clusters as the directory says, every cluster in range and used by no other file, and end in the end mark. A chain that loops or runs into another file is dropped, with a message.
+- Any cluster that no file reaches is marked free.
+
+The second rule matters because a delete can commit while a writer still holds clusters it took; if the power goes before that writer closes, the table on flash names clusters no file uses. They are called **orphans**. The check finds them at the next boot, so they never leak. The host tests cut the power after every possible flash write of a save, reboot, and check that the file is the old one or the new one and that no cluster leaked.
 
 <a id="s-12-8"></a>
-### 12.8 Try this
+### 12.8 What can go wrong
 
-- `pico> fs write hello.txt Hello, picoOS` then `pico> cat hello.txt` and `pico> ls`. Reboot and `ls` again.
-- Upload a file from your computer: `python3 tools/console.py --upload notes.txt notes.txt`.
-- Run `./build tests` and read `tests/fs/`. Which test checks the 4 KB limit?
+The directory and the table are each rewritten on every save, and the two copies take turns, so each of those four sectors is erased on every second save. With about 100,000 erases per sector, that is some 200,000 saves before the first sector wears out, far sooner than the data clusters. Spreading writes across sectors is called **wear levelling**, and every SD card and SSD does it in its controller. The filesystem also always takes the lowest free cluster, which wears the start of the data area first.
+
+A partly written file is also not what you might hope for: if the filesystem fills up, `fs write` stops and the close commits the part that fitted. Copy-on-write protects against a power cut, not against a program that saves too much.
 
 <a id="s-12-9"></a>
-### 12.9 Think about it
+### 12.9 Try this
 
-1. Design a two-superblock scheme so that a power cut during a save leaves either the old file or the new one, never garbage.
-2. Allowing files larger than 4 KB means a file needs several sectors. What would you add to `fs_entry_t`?
+- `pico> fs write hello.txt Hello, picoOS` then `pico> cat hello.txt` and `pico> ls`. The last line of `ls` shows the free space. Reboot and `ls` again.
+- Upload a file from your computer: `python3 tools/console.py --upload notes.txt notes.txt`. Try one of 50 KB, and watch the free space.
+- Run `./build tests` and read `tests/fs/`. Find the test that cuts the power, and count how many flash writes one save takes.
+
+<a id="s-12-10"></a>
+### 12.10 Think about it
+
+1. Why must the table be written *before* the directory in a commit? What would a power cut between them do if the order were reversed?
+2. `fat_alloc()` takes the lowest free cluster. Change it to start where the last search stopped. What does that do to wear, and to speed?
 3. Looking up a file by name compares against every entry. With 127 files, is that a problem? When would it be?
+4. The Plus 2 W uses 8 KB clusters to keep the table in one sector. Another way is a table of two sectors. What would that cost in RAM, and what would a commit then have to do to stay safe?
 
 <a id="ch-13"></a>
 ## Chapter 13 — The Shell
@@ -1894,13 +1919,13 @@ Every shortcut you met in this book is a project waiting to be done. Each one be
 | Wake the other core at once with an inter-processor interrupt | `sched.c` | 6 | Medium |
 | Buffered, asynchronous console output | `shell.c`, `dev.c` | 13 | Medium |
 | Kill a thread that never releases its mutex (today it cannot be killed) | `task.c`, `sync.c` | 4, 8 | High |
-| More than one writer, or files larger than 4 KB | `fs.c` | 12 | Medium |
-| Power-safe saves: two superblocks or copy-on-write | `fs.c` | 12 | High |
+| More than one writer at a time | `fs.c` | 12 | Medium |
+| Wear levelling for the directory and table copies | `fs.c` | 12 | High |
 | Directories | `fs.c`, `vfs.c` | 12 | High |
 | Buddy or slab allocator | `mem.c` | 7 | High |
 | Real system calls: `svc` trap plus RP2350 MPU regions per process | `syscall.c`, `sched_asm.S` | 10 | High |
 
-`docs/imperfections.md` in the repository describes them in more depth (seventeen entries, one of them already fixed), with file and line numbers and the SRAM each fix saves or costs.
+`docs/imperfections.md` in the repository describes them in more depth (eighteen entries, one of them already fixed), with file and line numbers and the SRAM each fix saves or costs.
 
 <a id="s-16-3"></a>
 ### 16.3 A last word
@@ -1916,11 +1941,15 @@ The goal was never a perfect operating system. It was to make each design decisi
 | Term | Meaning | Chapter |
 | --- | --- | --- |
 | Affinity | which core(s) a thread may run on | 6 |
+| Allocation table | one entry per cluster, linking each cluster of a file to the next | 12 |
 | Back-pressure | a full queue makes the sender wait | 9 |
 | Blocked | waiting for a lock, semaphore, flag or message | 4, 8 |
 | Canary | a known value at the bottom of a stack, checked for damage | 4 |
+| Cluster | the unit of file space: one or more flash sectors | 12 |
+| Commit point | the one write after which a change counts as made | 12 |
 | Coalescing | merging neighbouring free heap blocks | 7 |
 | Context switch | saving one thread's registers and loading another's | 5 |
+| Copy-on-write | writing the new version somewhere else, then switching to it | 12 |
 | Critical section | code that must not be interleaved with other code touching the same data | 8 |
 | Deadlock | threads waiting on each other forever | 8 |
 | EXC\_RETURN | the value in LR that tells the CPU how to return from an interrupt | 5 |
@@ -1930,6 +1959,7 @@ The goal was never a perfect operating system. It was to make each design decisi
 | ioctl | a numbered device command with one pointer argument | 11 |
 | Lockout victim | a core that agrees to pause while flash is written | 3, 12 |
 | Lost wake-up | a wake that arrives before the waiter is listening | 8 |
+| Orphan | a cluster marked used that no file reaches | 12 |
 | Mutex | a lock with one owner that sleeping waiters queue for | 8 |
 | PCB | process control block | 4 |
 | PendSV | the low-priority interrupt that performs context switches | 5 |
@@ -1943,7 +1973,7 @@ The goal was never a perfect operating system. It was to make each design decisi
 | SMP | symmetric multiprocessing: all cores run the same scheduler | 6 |
 | Spinlock | a lock you wait for by retrying in a loop | 8 |
 | Starvation | a thread that never gets to run | 5 |
-| Superblock | the table describing every file in the filesystem | 12 |
+| Superblock | the table describing every file in the filesystem; picoOS calls it the directory | 12 |
 | SysTick | the 1 ms timer interrupt in each core | 5 |
 | TCB | thread control block | 4 |
 | Torn read | reading data while it is half-way through being changed | 15 |
@@ -1967,7 +1997,7 @@ The goal was never a perfect operating system. It was to make each design decisi
 | `MQ_MAX_MSG` × `MQ_MSG_SIZE` | 16 × 64 B | `sync.h` |
 | `VFS_MAX_OPEN` | 16 | `vfs.h` |
 | `FS_MAX_FILES` | 64 (RP2040) / 127 (RP2350) | `CMakeLists.txt` |
-| File size | 4 KB | `fs.h` |
+| File size | the free space: ~1 MB (RP2040), ~3 MB (RP2350), ~15 MB (Plus 2 W) | `fs.h` |
 | File name | 15 characters | `fs.h` |
 | Shell commands / line / words | 32 / 127 chars / 8 | `shell.h` |
 
@@ -2010,13 +2040,13 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - back-pressure — [9.1](#s-9-1)
 - banner, boot — [1.5](#s-1-5), [1.6](#s-1-6), [1.7](#s-1-7), [2.5](#s-2-5), [3.2](#s-3-2), [3.5](#s-3-5)
 - BLOCKED state — [4.5](#s-4-5), [8.5](#s-8-5), [8.9](#s-8-9), [9.1](#s-9-1), [9.2](#s-9-2)
-- Bluetooth — [P](#ch-p), [1.1](#s-1-1), [2.2](#s-2-2), [2.5](#s-2-5), [6.2](#s-6-2), [13.2](#s-13-2), [15](#ch-15), [15.1](#s-15-1), [15.8](#s-15-8)
+- Bluetooth — [P](#ch-p), [1.1](#s-1-1), [2.2](#s-2-2), [2.5](#s-2-5), [6.2](#s-6-2), [12.2](#s-12-2), [13.2](#s-13-2), [15](#ch-15), [15.1](#s-15-1), [15.8](#s-15-8)
 - boot sequence — [3](#ch-3), [3.1](#s-3-1), [3.2](#s-3-2), [3.4](#s-3-4)
 - BOOTSEL — [1.4](#s-1-4), [13.3](#s-13-3)
 - boundary-tag allocator — [7.5](#s-7-5)
 - buddy allocator — [7.7](#s-7-7), [16.2](#s-16-2)
 - build options — [2.5](#s-2-5), [4.3](#s-4-3), [7.5](#s-7-5), [8.9](#s-8-9), [8.13](#s-8-13), [15.5](#s-15-5)
-- `build` script — [P.4](#s-p-4), [1.3](#s-1-3), [2.5](#s-2-5), [7.9](#s-7-9), [12.8](#s-12-8), [14.4](#s-14-4), [15.5](#s-15-5)
+- `build` script — [P.4](#s-p-4), [1.3](#s-1-3), [2.5](#s-2-5), [7.9](#s-7-9), [12.9](#s-12-9), [14.4](#s-14-4), [15.5](#s-15-5)
 - `BUTTONA=` … `BUTTONY=` — [13.4](#s-13-4)
 
 **C**
@@ -2026,10 +2056,10 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - coalescing — [7.5](#s-7-5)
 - conditional compilation (`#ifdef`) — [2.5](#s-2-5), [16.1](#s-16-1)
 - `config.txt` — [4.2](#s-4-2), [13.4](#s-13-4), [13.5](#s-13-5)
-- `console.py` — [1.5](#s-1-5), [12.8](#s-12-8), [15.7](#s-15-7), [15.8](#s-15-8)
+- `console.py` — [1.5](#s-1-5), [12.9](#s-12-9), [15.7](#s-15-7), [15.8](#s-15-8)
 - context switch — [3.3](#s-3-3), [4.1](#s-4-1), [5.5](#s-5-5), [6.1](#s-6-1)
 - cooperative scheduling — [5.1](#s-5-1)
-- copy-on-write — [12.7](#s-12-7), [16.2](#s-16-2)
+- copy-on-write — [12.4](#s-12-4), [12.7](#s-12-7), [12.8](#s-12-8)
 - Cortex-M0+ — [1.1](#s-1-1), [1.5](#s-1-5), [5.5](#s-5-5), [8.3](#s-8-3)
 - Cortex-M33 — [1.1](#s-1-1), [5.5](#s-5-5), [8.3](#s-8-3)
 - critical section — [8.1](#s-8-1), [8.2](#s-8-2), [8.4](#s-8-4), [8.5](#s-8-5), [8.9](#s-8-9)
@@ -2083,10 +2113,6 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - interrupts, disabling — [5.5](#s-5-5), [6.1](#s-6-1), [6.4](#s-6-4), [8.2](#s-8-2), [8.4](#s-8-4), [8.8](#s-8-8), [11.3](#s-11-3), [12.5](#s-12-5)
 - ioctl — [11](#ch-11), [11.1](#s-11-1), [11.2](#s-11-2)
 
-**J**
-
-- journal (filesystem) — [12.7](#s-12-7)
-
 **K**
 
 - kernel process (PID 1) — [3.2](#s-3-2), [4.2](#s-4-2), [15.1](#s-15-1), [15.7](#s-15-7)
@@ -2123,7 +2149,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - Pico SDK — [1.2](#s-1-2), [2.4](#s-2-4), [7.3](#s-7-3), [8.11](#s-8-11), [10.4](#s-10-4), [14.1](#s-14-1), [15.7](#s-15-7)
 - picoOS API — [10.4](#s-10-4), [14.1](#s-14-1), [14.7](#s-14-7), [A.3](#s-a-3)
 - PID ranges — [4.2](#s-4-2), [13.4](#s-13-4)
-- power loss — [12.7](#s-12-7), [12.9](#s-12-9)
+- power loss — [12](#ch-12), [12.4](#s-12-4), [12.8](#s-12-8), [12.10](#s-12-10)
 - preemption — [5](#ch-5), [5.1](#s-5-1), [5.7](#s-5-7), [8.4](#s-8-4), [8.9](#s-8-9), [8.11](#s-8-11), [12.5](#s-12-5)
 - `prim_pool` — [8.8](#s-8-8)
 - priorities — [5](#ch-5), [5.2](#s-5-2), [5.3](#s-5-3), [8.10](#s-8-10), [14.3](#s-14-3)
@@ -2168,7 +2194,6 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - `stacks` command — [4.4](#s-4-4), [13.3](#s-13-3), [14.3](#s-14-3)
 - starvation — [5.3](#s-5-3), [8.11](#s-8-11), [13.1](#s-13-1), [14.1](#s-14-1)
 - stdio driver — [15.7](#s-15-7)
-- superblock — [12.2](#s-12-2), [12.3](#s-12-3), [12.4](#s-12-4), [12.7](#s-12-7), [12.9](#s-12-9), [16.2](#s-16-2)
 - `svc` instruction — [10.1](#s-10-1), [10.3](#s-10-3), [10.6](#s-10-6), [16.2](#s-16-2)
 - `syscall_dispatch()` — [10](#ch-10), [10.2](#s-10-2), [10.3](#s-10-3)
 - `sys_sleep()` — [2.4](#s-2-4), [4.5](#s-4-5), [5.1](#s-5-1), [5.6](#s-5-6), [9.2](#s-9-2), [10.2](#s-10-2), [11.4](#s-11-4), [14.1](#s-14-1), [14.2](#s-14-2)
@@ -2178,7 +2203,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 **T**
 
 - TCB (thread control block) — [4.1](#s-4-1), [4.3](#s-4-3), [5.5](#s-5-5), [8.5](#s-8-5)
-- tests, host-native — [7.9](#s-7-9), [12.6](#s-12-6), [12.8](#s-12-8), [15.6](#s-15-6), [16.1](#s-16-1)
+- tests, host-native — [7.9](#s-7-9), [12.6](#s-12-6), [12.7](#s-12-7), [12.9](#s-12-9), [15.6](#s-15-6), [16.1](#s-16-1)
 - thread — [2.6](#s-2-6), [3.3](#s-3-3), [4](#ch-4), [4.1](#s-4-1)
 - thread states — [4.5](#s-4-5), [5.3](#s-5-3)
 - `threads` command — [1.6](#s-1-6), [2.7](#s-2-7), [4.4](#s-4-4), [4.6](#s-4-6), [5.8](#s-5-8), [6.5](#s-6-5), [7.10](#s-7-10), [8.5](#s-8-5), [13.3](#s-13-3)
@@ -2200,7 +2225,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 
 **W**
 
-- wear levelling — [12.1](#s-12-1), [12.7](#s-12-7)
+- wear levelling — [12.1](#s-12-1), [12.8](#s-12-8), [12.10](#s-12-10), [16.2](#s-16-2)
 - WiFi — [6.2](#s-6-2), [15](#ch-15), [15.1](#s-15-1), [15.2](#s-15-2), [15.3](#s-15-3), [15.4](#s-15-4)
 - WiFi console — [15.7](#s-15-7), [15.9](#s-15-9), [A.3](#s-a-3)
 - `wifi-poll` thread — [3.5](#s-3-5), [4.2](#s-4-2), [5.2](#s-5-2), [15.1](#s-15-1), [15.3](#s-15-3), [15.6](#s-15-6)

@@ -4,6 +4,7 @@
 | --- | --- |
 | `learning-operating-systems-with-picoos.md` | The book: preface, 16 chapters, appendix, contents and index |
 | `thread-states.svg` | Thread-state diagram used in section 4.5 |
+| `fs-layout.svg` | Filesystem layout in flash, used in section 12.2 |
 | `build_toc_index.py` | Numbers the sections and rebuilds the contents and index |
 | `build_pdf.py` | Typesets the book as a print-ready PDF with LaTeX (contents and index with page numbers) |
 | `learning-operating-systems-with-picoos.pdf` | The typeset book, US Letter (`-6x9.pdf` is the 6 × 9 in paperback size; `-6x9-letter.pdf` is the same pages on Letter paper with crop and bleed marks) |
@@ -52,7 +53,7 @@ sudo apt install texlive-luatex texlive-latex-recommended texlive-latex-extra \
     texlive-pictures fonts-texgyre fonts-dejavu-mono
 ```
 
-The fonts used are TeX Gyre Pagella (text), TeX Gyre Heros (headings) and DejaVu Sans Mono (code), from the `fonts-texgyre` and `fonts-dejavu-mono` packages. pandoc and Inkscape are **not** needed: the script converts the Markdown itself, and the thread-state diagram is redrawn in TikZ inside `build_pdf.py`.
+The fonts used are TeX Gyre Pagella (text), TeX Gyre Heros (headings) and DejaVu Sans Mono (code), from the `fonts-texgyre` and `fonts-dejavu-mono` packages. pandoc and Inkscape are **not** needed: the script converts the Markdown itself, and the two figures (thread states, filesystem layout) are redrawn in TikZ inside `build_pdf.py` (`FIGURES`).
 
 ### Build it
 

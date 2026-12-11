@@ -48,7 +48,7 @@ The tests create files named `hwt_*.txt` and delete them afterwards. A
 | `harness.py` | `check()`, `@requires(...)`, `run_device_test()`, the `Context` each test gets |
 | `test_00_smoke.py` | Version matches the kit, commands present, core threads running; a too-long network name is refused (#47); with `HWTEST_SSID`/`HWTEST_PASSWORD` set, a scan keeps the connection (#49; the log shows the password) |
 | `test_10_fs.py` | `fs write`/`append`/`cat`/`rm`, multi-line write, a file surviving `reboot`, over-long names refused (#7), truncation surviving a reboot (#18), a full-length line keeping its newline (#39), other fds during a write and after a delete (#31, #8) |
-| `test_15_upload.py` | `console.py --upload`: a file arrives unchanged, what the shell cannot store is refused, and a refused upload runs nothing (#50) |
+| `test_15_upload.py` | `console.py --upload`: a file arrives unchanged, what the shell cannot store is refused, and a refused upload runs nothing (#50); a 21 KB file (several clusters) reads back before and after a reboot, and `rm` gives its space back (`ls` footer) |
 | `test_20_kill.py` | A kill does not leak a held mutex or open files (#26), or a thread blocked on a primitive that is never signalled (#5), never hits another thread (#27), and is safe while the thread is being created (#55) |
 | `test_25_wake.py` | A woken thread preempts a lower-priority one within a tick or two, and equal threads still take turns (#41) |
 | `test_26_fpu.py` | FPU registers survive context switches and changes of core; only RP2350 can fail this (#57) |

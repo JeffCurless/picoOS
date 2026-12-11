@@ -418,6 +418,8 @@ static int cmd_ls(int argc, char **argv)
     shell_println("Name              Size");
     shell_println("----------------  ----");
     fs_list(ls_callback);
+    shell_print("%u KB free of %u KB\r\n",
+                (unsigned)(fs_free_bytes() / 1024u), (unsigned)(fs_total_bytes() / 1024u));
     return 0;
 }
 
@@ -531,12 +533,14 @@ static int cmd_fs(int argc, char **argv)
                 /* Then the newline, as its own write: a full-length line
                  * (SHELL_LINE_MAX - 1 chars) leaves no room for it in line[]. */
                 int w  = vfs_write(fd, (const uint8_t *)line, (uint32_t)n);
-                int nl = (w >= 0) ? vfs_write(fd, (const uint8_t *)"\n", 1u) : -1;
-                if (w < 0 || nl < 0) {
-                    shell_println("fs write: write error (file full?)");
+                int nl = (w == n) ? vfs_write(fd, (const uint8_t *)"\n", 1u) : -1;
+                if (w > 0) total += w;
+                if (nl > 0) total += nl;
+                if (w != n || nl != 1) {
+                    /* A short write: the filesystem is full. */
+                    shell_println("fs write: write error (filesystem full?)");
                     break;
                 }
-                total += w + nl;
             }
         }
 
