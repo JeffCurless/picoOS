@@ -206,7 +206,7 @@ Keep a Pico plugged in and a terminal open while you read. An operating system i
 - `$ ./build pico` — a command typed on your computer.
 - **RP2040** means the original Pico and Pico W; **RP2350** means the Pico 2 and Pico 2 W.
 
-This edition describes picoOS v0.7.4.
+This edition describes picoOS v0.8.0.
 
 <a id="ch-1"></a>
 ## Chapter 1 — Getting Started
@@ -218,7 +218,7 @@ By the end of this chapter you will have picoOS running on a Pico and a shell pr
 
 | Item | Notes |
 | --- | --- |
-| A Raspberry Pi Pico, Pico W, Pico 2 or Pico 2 W | Any of the four works. The W boards add WiFi and Bluetooth (Chapter 15). |
+| A Raspberry Pi Pico, Pico W, Pico 2 or Pico 2 W | Any of the four works, and so does a Pimoroni Pico Plus 2 W. The W boards add WiFi and Bluetooth (Chapter 15). |
 | A micro-USB cable that carries data | Many cheap cables carry power only. If the Pico never shows up, try another cable. |
 | A Linux, macOS or Windows (WSL2) computer | Builds and talks to the Pico over USB. |
 | Optional: Pimoroni Display Pack or Display Pack 2 | A small screen, four buttons and an RGB LED. |
@@ -257,10 +257,11 @@ From the picoOS directory:
 ```bash
 ./build pico        # builds pico and picow images
 ./build pico2       # builds pico2 and pico2w images
-./build             # builds all 12 variants
+./build plus        # builds the Pimoroni Pico Plus 2 W images
+./build             # builds all 15 variants
 ```
 
-`build` is a script, not a folder. Never delete it. picoOS treats every compiler warning in its own code as an error, so a build either finishes cleanly or stops at the first variant with a problem and prints `BUILD FAILED`. Each board is compiled in its own `builds/<board>_<variant>/` directory, and the finished images are copied to `kits/`. A file name such as `picoos_D-v0.7.4.uf2` means: pico board, Display Pack build (`_D`), version 0.7.4. `_D2` means Display Pack 2; no suffix means no display.
+`build` is a script, not a folder. Never delete it. picoOS treats every compiler warning in its own code as an error, so a build either finishes cleanly or stops at the first variant with a problem and prints `BUILD FAILED`. Each board is compiled in its own `builds/<board>_<variant>/` directory, and the finished images are copied to `kits/`. A file name such as `picoos_D-v0.8.0.uf2` means: pico board, Display Pack build (`_D`), version 0.8.0. `_D2` means Display Pack 2; no suffix means no display. The Plus 2 W's images start with `pico2pwos`.
 
 <a id="s-1-4"></a>
 ### 1.4 Flash
@@ -283,7 +284,7 @@ The script finds the Pico by its USB ID. You should see a banner like this:
 
 ```
 =======================================================
-picoOS  v0.7.4
+picoOS  v0.8.0
 
   Platform : RP2040, dual ARM Cortex-M0+ (133 MHz max)
   Options  : DISPLAY_PACK
@@ -418,7 +419,7 @@ cmake -B builds/picow_nobt -DPICO_BOARD=picow \
 make -j4 -C builds/picow_nobt
 ```
 
-CMake prints a summary of the options it settled on, and the boot banner's `Options` line shows what the image contains. Check it, because the file name records only the board and the display: this image is called `picowos-v0.7.4.uf2`, the same as the standard Pico W build with Bluetooth.
+CMake prints a summary of the options it settled on, and the boot banner's `Options` line shows what the image contains. Check it, because the file name records only the board and the display: this image is called `picowos-v0.8.0.uf2`, the same as the standard Pico W build with Bluetooth.
 
 <a id="s-2-6"></a>
 ### 2.6 Three words you will meet everywhere
@@ -996,7 +997,7 @@ Both cores call `kmalloc()`. If both walked and split the same free block at the
 - `pico> mem`, then `run producer`, `run consumer`, `run sensor`, and `mem` again. How much did each thread cost?
 - Kill one in the middle (`kill <tid>`), start a different one, and look at "Largest free".
 - Run the host tests with `./build tests`. Read `tests/mem/` to see a fragmentation test that needs no hardware.
-- Run `python3 tools/mem_report.py builds/pico_D/src/picoos_D-v0.7.4.elf.map` and find the heap array.
+- Run `python3 tools/mem_report.py builds/pico_D/src/picoos_D-v0.8.0.elf.map` and find the heap array.
 
 <a id="s-7-10"></a>
 ### 7.10 Think about it

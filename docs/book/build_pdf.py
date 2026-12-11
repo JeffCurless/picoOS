@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Typeset the picoOS book as a print-ready PDF with LaTeX.
 
-Usage:  python3 docs/book/build_pdf.py [--paper letter|6x9|6x9-letter] [--tex-only]
+Usage:  python3 docs/book/build_pdf.py [--paper letter|6x9-letter] [--tex-only]
 
 Reads learning-operating-systems-with-picoos.md, converts it to LaTeX, and
 compiles it with LuaLaTeX and makeindex. The PDF has a title page, a table
@@ -10,7 +10,7 @@ set for two-sided printing and binding. The index uses the same terms as the
 Markdown index (INDEX_TERMS in build_toc_index.py); each term is indexed at
 its first mention in every section that build_toc_index.py cites.
 
-Output:  learning-operating-systems-with-picoos[-6x9].pdf next to this
+Output:  learning-operating-systems-with-picoos[-6x9-letter].pdf next to this
 script. Intermediate files go to latex/ (safe to delete).
 
 The converter handles only the Markdown this book uses: headings, paragraphs,
@@ -35,16 +35,16 @@ import build_toc_index as toc
 HERE = Path(__file__).resolve().parent
 OUT_DIR = HERE / "latex"
 STEM = "learning-operating-systems-with-picoos"
+CMAKE = HERE.parent.parent / "src" / "CMakeLists.txt"
 
 # Page geometry per paper size. inner > outer leaves room for the binding.
 GEOMETRY_6X9 = ("paperwidth=6in, paperheight=9in, inner=0.8in, outer=0.55in, "
                 "top=0.75in, bottom=0.8in")
 PAPERS = {
     "letter": "letterpaper, inner=1.1in, outer=0.85in, top=1in, bottom=1in",
-    "6x9": GEOMETRY_6X9,
     "6x9-letter": GEOMETRY_6X9,
 }
-BASE_FONT = {"letter": "11pt", "6x9": "10pt", "6x9-letter": "10pt"}
+BASE_FONT = {"letter": "11pt", "6x9-letter": "10pt"}
 
 # 6x9-letter: the same 6 x 9 in pages, centred on US Letter, with marks at
 # each corner for cutting them out.  Units are bp (1/72 in).  The 6 x 9 page
@@ -523,6 +523,7 @@ def convert(md: str) -> tuple[str, str, list[str]]:
     byline = lines[2] if len(lines) > 2 else ""
     author = byline.split(" · ")[0].strip()
     ver_m = re.search(r"describes picoOS (v[\d.]+\d)", md)
+    check_version(ver_m.group(1) if ver_m else "")
 
     _, sections, _ = toc.number_sections(lines)
     plan = plan_index(sections)
@@ -543,6 +544,20 @@ def convert(md: str) -> tuple[str, str, list[str]]:
 
     out += [r"\backmatter", r"\printindex", r"\end{document}"]
     return title, author, out
+
+
+def check_version(book_ver: str) -> None:
+    """Warn if the book's 'describes picoOS vX.Y.Z' differs from src/CMakeLists.txt."""
+    if not CMAKE.exists():
+        return
+    cm = CMAKE.read_text(encoding="utf-8")
+    parts = [re.search(rf"set\(PICOOS_VERSION_{k}\s+(\d+)\)", cm) for k in ("MAJOR", "MINOR", "EDIT")]
+    if not all(parts):
+        return
+    src_ver = "v" + ".".join(m.group(1) for m in parts if m)
+    if book_ver != src_ver:
+        print(f"warning: the book says it describes picoOS {book_ver or '(no version)'}, "
+              f"but src/CMakeLists.txt is {src_ver}; update the edition line in the preface")
 
 
 def run_tool(*cmd: str) -> None:
