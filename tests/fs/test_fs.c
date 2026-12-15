@@ -1269,6 +1269,113 @@ static void test_reopen_after_close_starts_at_zero(void)
 }
 
 /* -------------------------------------------------------------------------
+ * test_open_missing_without_creat_fails
+ * Opening a name that does not exist without VFS_O_CREAT fails and creates
+ * nothing; NULL is refused too.
+ * ------------------------------------------------------------------------- */
+static void test_open_missing_without_creat_fails(void)
+{
+    BEGIN_TEST(open_missing_file_without_creat_fails);
+    fs_reset();
+
+    CHECK(fs_open("nope.txt", VFS_O_RDONLY) < 0, "read-only open of a missing file must fail");
+    CHECK(fs_open("nope.txt", VFS_O_WRONLY) < 0, "write open without O_CREAT must fail");
+    CHECK(fs_open("nope.txt", VFS_O_WRONLY | VFS_O_TRUNC) < 0, "O_TRUNC alone does not create");
+    CHECK(fs_open("nope.txt", VFS_O_WRONLY | VFS_O_APPEND) < 0, "nor does O_APPEND");
+    CHECK(fs_open(NULL, VFS_O_CREAT | VFS_O_WRONLY) < 0, "a NULL name must fail");
+    CHECK(count_files() == 0, "no file was created");
+
+    /* A failed write open must not keep the single write buffer. */
+    int w = fs_open("yes.txt", VFS_O_CREAT | VFS_O_WRONLY);
+    CHECK(w >= 0, "a real create still works afterwards");
+    CHECK(fs_close(w) == 0, "and commits");
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
+ * test_delete_missing_fails
+ * ------------------------------------------------------------------------- */
+static void test_delete_missing_fails(void)
+{
+    BEGIN_TEST(delete_missing_file_fails);
+    fs_reset();
+
+    int fd = fs_open("keep.txt", VFS_O_CREAT | VFS_O_WRONLY);
+    fs_close(fd);
+    CHECK(fs_delete("nope.txt") == -1, "deleting a missing file must return -1");
+    CHECK(fs_delete("") == -1, "deleting an empty name must return -1");
+    CHECK(fs_delete(NULL) == -1, "deleting NULL must return -1");
+    CHECK(fs_delete("keep.tx") == -1, "a prefix of a name is not that name");
+    CHECK(count_files() == 1, "the existing file is untouched");
+    CHECK(fs_delete("keep.txt") == 0, "the real name deletes");
+    CHECK(fs_delete("keep.txt") == -1, "deleting it again must return -1");
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
+ * test_bad_fd_ops_fail
+ * read/write/close on an fd that was never opened, is out of range, or is
+ * already closed all return -1.
+ * ------------------------------------------------------------------------- */
+static void test_bad_fd_ops_fail(void)
+{
+    BEGIN_TEST(bad_fd_read_write_close_fail);
+    fs_reset();
+
+    uint8_t b[4] = {1, 2, 3, 4};
+    const int bad[] = { -1, (int)FS_MAX_OPEN_FDS, 1000, 0 /* nothing open yet */ };
+    bool all_fail = true;
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        all_fail = all_fail && fs_read(bad[i], b, 4u) == -1
+                            && fs_write(bad[i], b, 4u) == -1
+                            && fs_close(bad[i]) == -1;
+    }
+    CHECK(all_fail, "every call on a bad fd must return -1");
+
+    int fd = fs_open("x.txt", VFS_O_CREAT | VFS_O_WRONLY);
+    CHECK(fd >= 0 && fs_write(fd, b, 4u) == 4, "a real fd works");
+    CHECK(fs_close(fd) == 0, "and closes once");
+    CHECK(fs_close(fd) == -1, "a second close must return -1");
+    CHECK(fs_read(fd, b, 4u) == -1, "a closed fd cannot be read");
+    CHECK(fs_write(fd, b, 4u) == -1, "nor written");
+    CHECK(file_is("x.txt", b, 4u), "and the file holds what was written before");
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
+ * test_fd_table_full
+ * FS_MAX_OPEN_FDS opens succeed; one more fails until one is closed.
+ * ------------------------------------------------------------------------- */
+static void test_fd_table_full(void)
+{
+    BEGIN_TEST(fd_table_full_refuses_then_recovers);
+    fs_reset();
+
+    int w = fs_open("f.txt", VFS_O_CREAT | VFS_O_WRONLY);
+    fs_close(w);
+
+    int fds[FS_MAX_OPEN_FDS];
+    bool all_ok = true;
+    for (uint32_t i = 0u; i < FS_MAX_OPEN_FDS; i++) {
+        fds[i] = fs_open("f.txt", VFS_O_RDONLY);
+        all_ok = all_ok && fds[i] >= 0;
+    }
+    CHECK(all_ok, "FS_MAX_OPEN_FDS opens must succeed");
+    CHECK(fs_open("f.txt", VFS_O_RDONLY) < 0, "one more must fail");
+    CHECK(fs_open("g.txt", VFS_O_CREAT | VFS_O_WRONLY) < 0, "a create must fail too");
+    CHECK(count_files() == 1, "and leave no half-made file");
+
+    CHECK(fs_close(fds[0]) == 0, "close one");
+    int again = fs_open("f.txt", VFS_O_RDONLY);
+    CHECK(again >= 0, "then an open succeeds");
+    fs_close(again);
+    for (uint32_t i = 1u; i < FS_MAX_OPEN_FDS; i++) {
+        fs_close(fds[i]);
+    }
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
  * main
  * ------------------------------------------------------------------------- */
 int main(void)
@@ -1296,6 +1403,10 @@ int main(void)
     test_append_adds_to_end();
     test_append_across_cluster();
     test_open_rdonly_write_fails();
+    test_open_missing_without_creat_fails();
+    test_delete_missing_fails();
+    test_bad_fd_ops_fail();
+    test_fd_table_full();
     test_scratch_owner_enforces_single_writer();
     test_reopen_after_close_starts_at_zero();
     test_metadata_change_keeps_pending_write();

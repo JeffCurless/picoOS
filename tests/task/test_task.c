@@ -243,6 +243,88 @@ static void test_process_ends(void)
     END_TEST();
 }
 
+/* What task_create_process() refuses: PID 0, a PID in use, a full table. */
+static void test_process_refusals(void)
+{
+    BEGIN_TEST(process_creation_refusals);
+    start();
+    CHECK(proc != NULL && task_find_process(1u) == proc, "a process is made and found");
+    CHECK(task_create_process("zero", 0u) == NULL, "PID 0 is refused");
+    CHECK(task_create_process("dup", 1u) == NULL, "a PID in use is refused");
+    CHECK(task_find_process(1u) == proc, "and the first process is untouched");
+    CHECK(task_find_process(0u) == NULL, "PID 0 is never found");
+    CHECK(task_find_process(12345u) == NULL, "an unused PID is not found");
+    CHECK(!task_kill_process(12345u), "killing an unused PID reports failure");
+
+    int made = 1;   /* proc */
+    for (uint32_t pid = 2u; made < MAX_PROCESSES; pid++, made++) {
+        CHECK(task_create_process("p", pid) != NULL, "the table fills");
+    }
+    CHECK(task_create_process("over", 999u) == NULL, "a full table refuses another");
+    for (int i = 0; i < MAX_PROCESSES; i++) {
+        task_free_process(task_get_process_slot(i));
+    }
+    CHECK(task_create_process("again", 999u) != NULL, "freed slots can be used again");
+    END_TEST();
+}
+
+/* task_alloc_pid() stays in its range and skips live PIDs. */
+static void test_alloc_pid(void)
+{
+    BEGIN_TEST(alloc_pid_ranges);
+    start();
+    CHECK(task_alloc_pid(PID_RANGE_COUNT) == 0u, "an unknown range gives 0");
+    CHECK(task_alloc_pid((pid_range_t)-1) == 0u, "so does a negative one");
+
+    uint32_t a = task_alloc_pid(PID_RANGE_SPAWN);
+    CHECK(a >= 10u && a <= 49u, "SYS_SPAWN PIDs are 10..49");
+    CHECK(!PID_IS_KERNEL(a), "and never in the kernel range");
+    CHECK(task_create_process("a", a) != NULL, "the PID can be used");
+    uint32_t b = task_alloc_pid(PID_RANGE_RUN);
+    CHECK(b >= 100u && b <= 199u, "run PIDs are 100..199");
+
+    /* Fill the 40 spawn PIDs (fewer if the process table is smaller). */
+    bool skipped_live = true;
+    int  made = 2;   /* proc and a */
+    for (; made < MAX_PROCESSES; made++) {
+        uint32_t pid = task_alloc_pid(PID_RANGE_SPAWN);
+        if (pid == 0u) { break; }
+        skipped_live = skipped_live && (task_find_process(pid) == NULL);
+        if (task_create_process("s", pid) == NULL) { break; }
+    }
+    CHECK(skipped_live, "a live PID is never handed out");
+    END_TEST();
+}
+
+/* What thread creation refuses, and that tid_out is left alone then. */
+static void test_thread_refusals(void)
+{
+    BEGIN_TEST(thread_creation_refusals);
+    start();
+    uint32_t tid = 0xC0FFEEu;
+    CHECK(task_create_thread_on(proc, "tiny", entry, NULL, 4u, MIN_STACK_SIZE - 1u,
+                                THREAD_AFFINITY_ANY, &tid) == NULL,
+          "a stack below MIN_STACK_SIZE is refused");
+    CHECK(tid == 0xC0FFEEu, "tid_out is not written on failure");
+    CHECK(live_blocks == 0, "and nothing is allocated");
+
+    CHECK(task_create_thread_on(proc, "min", entry, NULL, 4u, MIN_STACK_SIZE,
+                                THREAD_AFFINITY_ANY, &tid) != NULL,
+          "MIN_STACK_SIZE itself is accepted");
+    CHECK(task_find_thread(tid) != NULL, "and tid_out names the thread");
+
+    proc->alive = false;   /* as task_kill_process() leaves it */
+    uint32_t tid2 = 0xC0FFEEu;
+    CHECK(task_create_thread_on(proc, "late", entry, NULL, 4u, 512u,
+                                THREAD_AFFINITY_ANY, &tid2) == NULL,
+          "a process being killed gets no new thread");
+    CHECK(tid2 == 0xC0FFEEu, "tid_out is not written on failure");
+    CHECK(live_blocks == 1, "the refused thread's stack is freed");
+    proc->alive = true;
+    finish();
+    END_TEST();
+}
+
 int main(void)
 {
     printf("=== thread table tests (%d slots) ===\n", (int)MAX_THREADS);
@@ -254,5 +336,8 @@ int main(void)
     test_wrap();
     test_wrap_one_free();
     test_process_ends();
+    test_process_refusals();
+    test_alloc_pid();
+    test_thread_refusals();
     SUMMARY();
 }

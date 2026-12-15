@@ -38,6 +38,8 @@
  *   run hwtest kill-new        self-checking: a kill of a thread being created (#55)
  *   run hwtest exit            self-checking: both exits, and a new thread's TID (#30, #56)
  *   run hwtest gpio            self-checking: what /dev/gpio allows and refuses (#16, #32)
+ *   run hwtest api             self-checking: every syscall, the timer/flash ioctls and
+ *                              kmalloc, each with what it must accept and refuse
  *   run hwtest wake            self-checking: a woken thread preempts lower ones at once (#41)
  *   run hwtest current         self-checking: CURRENT_TCB while changing core (#42)
  *   run hwtest flash-wake      self-checking: core 1 runs again before a woken thread (#43)
@@ -880,6 +882,230 @@ static void mode_gpio(void)
 }
 
 /* =========================================================================
+ * api — the app-facing API through syscall_dispatch() and the device layer,
+ * each call with arguments it must accept (positive) and arguments it must
+ * refuse with an error (negative).  The host tests cover the layers below
+ * (tests/sync, vfs, fs, mem, task); this checks the same calls as an app
+ * makes them, on the device.
+ * ========================================================================= */
+#define API_FILE  "hwt_api.txt"
+#define API_DATA  "api round trip"
+
+static volatile bool api_spawned_ran;
+static volatile bool api_thread_ran;
+static mqueue_t      api_q;
+static kmutex_t      api_m;
+
+static void api_spawned(void *arg) { (void)arg; api_spawned_ran = true; }
+static void api_thread(void *arg)  { (void)arg; api_thread_ran = true; }
+static void api_sleeper(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        sys_sleep(1000);
+    }
+}
+
+static uint64_t api_us(void)
+{
+    uint64_t us = 0u;
+    (void)dev_ioctl(DEV_TIMER, IOCTL_TIMER_GET_US, &us);
+    return us;
+}
+
+static int32_t sc(uint32_t n, uint32_t a0, uint32_t a1, uint32_t a2)
+{
+    return syscall_dispatch(n, a0, a1, a2, 0u);
+}
+
+#define PTR(p) ((uint32_t)(uintptr_t)(p))
+
+static void api_identity(void)
+{
+    int pid = sys_getpid(), tid = sys_gettid(), core = sys_getcore();
+    check(pid > 0 && task_find_process((uint32_t)pid) != NULL, "sys_getpid names our process");
+    check(tid > 0 && task_find_thread((uint32_t)tid) != NULL &&
+          task_find_thread((uint32_t)tid)->pid == (uint32_t)pid, "sys_gettid names our thread");
+    check(core == 0 || core == 1, "sys_getcore is 0 or 1");
+    check(sc(SYS_GETCORE + 1u, 0u, 0u, 0u) == -1 &&
+          sc(0xFFFFFFFFu, 0u, 0u, 0u) == -1, "an unknown syscall number gives -1");
+}
+
+static void api_time(void)
+{
+    uint32_t t0 = 0u, t1 = 0u;
+    check(dev_ioctl(DEV_TIMER, IOCTL_TIMER_GET_TICK, &t0) == 0, "timer tick reads");
+    uint64_t us0 = api_us();
+    check(sc(SYS_SLEEP, 20u, 0u, 0u) == 0, "SYS_SLEEP returns 0");
+    uint64_t slept = api_us() - us0;
+    (void)dev_ioctl(DEV_TIMER, IOCTL_TIMER_GET_TICK, &t1);
+    check(slept >= 20000u && slept < 200000u, "a 20 ms sleep takes 20 ms or a little more");
+    check(t1 - t0 >= 20u, "and the tick moved on by at least 20");
+    check(sc(SYS_YIELD, 0u, 0u, 0u) == 0, "SYS_YIELD returns 0");
+
+    check(dev_ioctl(DEV_TIMER, IOCTL_TIMER_GET_TICK, NULL) < 0 &&
+          dev_ioctl(DEV_TIMER, IOCTL_TIMER_GET_US, NULL) < 0, "timer ioctls refuse NULL");
+    check(dev_ioctl(DEV_TIMER, 0xFFFFu, &t0) < 0, "an unknown timer ioctl is refused");
+}
+
+static void api_devices(void)
+{
+    uint8_t a[FLASH_UID_SIZE], b[FLASH_UID_SIZE];
+    memset(a, 0x00, sizeof(a));
+    memset(b, 0xFF, sizeof(b));
+    check(dev_ioctl(DEV_FLASH, IOCTL_FLASH_GET_UID, a) == 0 &&
+          dev_ioctl(DEV_FLASH, IOCTL_FLASH_GET_UID, b) == 0, "flash UID reads");
+    bool zero = true, ones = true;
+    for (uint32_t i = 0u; i < FLASH_UID_SIZE; i++) {
+        zero = zero && a[i] == 0x00u;
+        ones = ones && a[i] == 0xFFu;
+    }
+    check(memcmp(a, b, sizeof(a)) == 0 && !zero && !ones, "and is the same, real ID twice");
+    check(dev_ioctl(DEV_FLASH, IOCTL_FLASH_GET_UID, NULL) < 0, "flash UID refuses NULL");
+    check(dev_ioctl(DEV_FLASH, 0xFFFFu, a) < 0, "an unknown flash ioctl is refused");
+    check(dev_ioctl(DEV_CONSOLE, 0xFFFFu, a) < 0, "an unknown console ioctl is refused");
+    check(dev_ioctl(DEV_COUNT, IOCTL_TIMER_GET_US, a) < 0 &&
+          dev_read(DEV_COUNT, a, 1u) < 0 && dev_write(DEV_COUNT, a, 1u) < 0 &&
+          dev_open(DEV_COUNT) < 0, "a device ID that does not exist is refused");
+}
+
+static void api_files(void)
+{
+    uint8_t buf[32];
+    (void)fs_delete(API_FILE);
+
+    int fd = sc(SYS_OPEN, PTR(API_FILE), (uint32_t)(VFS_O_CREAT | VFS_O_WRONLY | VFS_O_TRUNC), 0u);
+    check(fd >= 0, "SYS_OPEN creates a file");
+    check(sc(SYS_WRITE, (uint32_t)fd, PTR(API_DATA), sizeof(API_DATA) - 1u)
+          == (int)(sizeof(API_DATA) - 1u), "SYS_WRITE writes it");
+    check(sc(SYS_READ, (uint32_t)fd, PTR(buf), 0u) == 0, "a 0-byte SYS_READ reads nothing");
+    check(sc(SYS_CLOSE, (uint32_t)fd, 0u, 0u) == 0, "SYS_CLOSE commits it");
+    check(sc(SYS_CLOSE, (uint32_t)fd, 0u, 0u) == -1, "a second SYS_CLOSE gives -1");
+    check(sc(SYS_WRITE, (uint32_t)fd, PTR(API_DATA), 1u) == -1 &&
+          sc(SYS_READ, (uint32_t)fd, PTR(buf), 1u) == -1, "a closed fd gives -1");
+
+    fd = sc(SYS_OPEN, PTR(API_FILE), VFS_O_RDONLY, 0u);
+    int n = sc(SYS_READ, (uint32_t)fd, PTR(buf), sizeof(buf));
+    check(n == (int)(sizeof(API_DATA) - 1u) && memcmp(buf, API_DATA, (size_t)n) == 0,
+          "SYS_READ reads it back");
+    check(sc(SYS_READ, (uint32_t)fd, PTR(buf), sizeof(buf)) == 0, "then 0 at end of file");
+    check(sc(SYS_WRITE, (uint32_t)fd, PTR(buf), 1u) < 0, "a read-only fd refuses SYS_WRITE");
+    sc(SYS_CLOSE, (uint32_t)fd, 0u, 0u);
+
+    fd = sc(SYS_OPEN, PTR("/dev/timer"), VFS_O_RDWR, 0u);
+    check(fd >= 0 && sc(SYS_CLOSE, (uint32_t)fd, 0u, 0u) == 0, "SYS_OPEN opens a device");
+
+    check(sc(SYS_OPEN, 0u, VFS_O_RDONLY, 0u) == -1, "SYS_OPEN of NULL gives -1");
+    check(sc(SYS_OPEN, PTR("hwt_nope.txt"), VFS_O_RDONLY, 0u) == -1, "so does a missing file");
+    check(sc(SYS_OPEN, PTR("/dev/nosuch"), VFS_O_RDONLY, 0u) == -1, "and a missing device");
+    check(sc(SYS_OPEN, PTR("hwt_name_too_long.txt"), VFS_O_CREAT | VFS_O_WRONLY, 0u) == -1,
+          "and a name that is too long");
+    const uint32_t bad[] = { 0xFFFFFFFFu, VFS_MAX_OPEN, 1000u };
+    bool all = true;
+    for (size_t i = 0u; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        all = all && sc(SYS_READ, bad[i], PTR(buf), 1u) == -1 &&
+                     sc(SYS_WRITE, bad[i], PTR(buf), 1u) == -1 &&
+                     sc(SYS_CLOSE, bad[i], 0u, 0u) == -1;
+    }
+    check(all, "SYS_READ/WRITE/CLOSE of a bad fd give -1");
+    check(fs_delete(API_FILE) == 0 && fs_delete(API_FILE) == -1, "the file deletes, once");
+}
+
+static void api_ipc(void)
+{
+    mqueue_init(&api_q, sizeof(uint32_t));
+    uint32_t in = 0x5A5Au, out = 0u;
+    check(sc(SYS_MQ_SEND, PTR(&api_q), PTR(&in), 0u) == 0 &&
+          sc(SYS_MQ_RECV, PTR(&api_q), PTR(&out), 0u) == 0 && out == in,
+          "SYS_MQ_SEND then SYS_MQ_RECV carries a message");
+    check(!mqueue_try_recv(&api_q, &out), "mqueue_try_recv on an empty queue gives false");
+    bool all = true;
+    for (uint32_t i = 0u; i < MQ_MAX_MSG; i++) {
+        all = all && mqueue_try_send(&api_q, &i);
+    }
+    check(all && !mqueue_try_send(&api_q, &in), "mqueue_try_send on a full queue gives false");
+
+    kmutex_init(&api_m);
+    check(sc(SYS_MUTEX_UNLOCK, PTR(&api_m), 0u, 0u) == -1, "SYS_MUTEX_UNLOCK of a free mutex gives -1");
+    check(sc(SYS_MUTEX_LOCK, PTR(&api_m), 0u, 0u) == 0, "SYS_MUTEX_LOCK takes it");
+    check(!kmutex_trylock(&api_m), "kmutex_trylock of a held mutex gives false (not recursive)");
+    check(sc(SYS_MUTEX_UNLOCK, PTR(&api_m), 0u, 0u) == 0, "SYS_MUTEX_UNLOCK gives it back");
+    check(sc(SYS_MUTEX_UNLOCK, PTR(&api_m), 0u, 0u) == -1, "a second unlock gives -1");
+}
+
+static void api_threads(void)
+{
+    uint32_t pid = (uint32_t)sys_getpid();
+
+    api_spawned_ran = false;
+    int32_t child = sc(SYS_SPAWN, PTR("hwt-api"), PTR(api_spawned), 0u);
+    check(child >= 10 && child <= 49, "SYS_SPAWN gives a PID in 10..49");
+    check(wait_flag(&api_spawned_ran, 1000u), "and its thread runs");
+    for (int i = 0; i < 100 && task_find_process((uint32_t)child) != NULL; i++) {
+        sys_sleep(10);
+    }
+    check(task_find_process((uint32_t)child) == NULL, "and the process ends with it");
+
+    api_thread_ran = false;
+    int32_t tid = sc(SYS_THREAD_CREATE, pid, PTR(api_thread), 0u);
+    check(tid > 0, "SYS_THREAD_CREATE in our process gives a TID");
+    check(wait_flag(&api_thread_ran, 1000u), "and the thread runs");
+    check(sc(SYS_THREAD_CREATE, 0u, PTR(api_thread), 0u) == -1 &&
+          sc(SYS_THREAD_CREATE, 9999u, PTR(api_thread), 0u) == -1,
+          "SYS_THREAD_CREATE in a process that does not exist gives -1");
+
+    tid = sc(SYS_THREAD_CREATE, pid, PTR(api_sleeper), 0u);
+    sys_sleep(20);
+    check(tid > 0 && sc(SYS_KILL, (uint32_t)tid, 0u, 0u) == 0, "SYS_KILL kills our sleeping thread");
+    for (int i = 0; i < 100 && !thread_gone((uint32_t)tid); i++) {
+        sys_sleep(10);
+    }
+    check(thread_gone((uint32_t)tid), "and it is gone");
+    check(sc(SYS_KILL, (uint32_t)tid, 0u, 0u) == -1, "killing it again gives -1");
+    check(sc(SYS_KILL, 0u, 0u, 0u) == -1 && sc(SYS_KILL, 0xFFFFFFFFu, 0u, 0u) == -1,
+          "SYS_KILL of a TID nobody has gives -1");
+
+    uint32_t ktid = 0u;
+    for (int i = 0; i < MAX_THREADS && ktid == 0u; i++) {
+        const tcb_t *t = task_get_thread_slot(i);
+        if (t != NULL && PID_IS_KERNEL(t->pid)) {
+            ktid = t->tid;
+        }
+    }
+    check(ktid != 0u && sc(SYS_KILL, ktid, 0u, 0u) == -1, "SYS_KILL of a kernel thread gives -1");
+    check(ktid != 0u && task_find_thread(ktid) != NULL, "and the kernel thread lives on");
+}
+
+static void api_heap(void)
+{
+    uint32_t free0 = 0u, free1 = 0u;
+    kmem_stats(NULL, &free0, NULL);
+    check(kmalloc(0u) == NULL, "kmalloc(0) gives NULL");
+    check(kmalloc(0xFFFFFFFFu) == NULL && kmalloc(0xFFFFFFF9u) == NULL,
+          "a size that wraps when rounded up gives NULL");
+    check(kmalloc((size_t)free0 + 1u) == NULL, "more than the heap has gives NULL");
+    kmem_stats(NULL, &free1, NULL);
+    check(free1 == free0, "and the refusals used no memory");
+    void *p = kmalloc(100u);
+    check(p != NULL && ((uintptr_t)p & 7u) == 0u, "kmalloc(100) gives an 8-aligned block");
+    kfree(p);
+    kfree(NULL);
+    kmem_stats(NULL, &free1, NULL);
+    check(free1 == free0, "kfree gives it all back; kfree(NULL) does nothing");
+}
+
+static void mode_api(void)
+{
+    api_identity();
+    api_time();
+    api_devices();
+    api_files();
+    api_ipc();
+    api_threads();
+    api_heap();
+}
+
+/* =========================================================================
  * wake — a thread that wakes from a sleep or a semaphore runs within a tick
  * or two if it outranks whatever its core is running, instead of at the end
  * of that thread's 10 ms slice.  Busy threads of equal priority still share
@@ -1513,6 +1739,7 @@ static const hwtest_mode_t modes[] = {
     { "kill-new",   mode_kill_new,   true,  "a kill of a thread being created (#55)" },
     { "exit",       mode_exit,       true,  "both ways to exit, and a new thread's TID (#30, #56)" },
     { "gpio",       mode_gpio,       true,  "what /dev/gpio allows and refuses (#16, #32)" },
+    { "api",        mode_api,        true,  "syscalls, ioctls, kmalloc: accepted and refused" },
     { "wake",       mode_wake,       true,  "a woken thread preempts lower ones at once (#41)" },
     { "current",    mode_current,    true,  "CURRENT_TCB is right while a thread changes core (#42)" },
     { "flash-wake", mode_flash_wake, true,  "core 1 runs again before a woken thread does (#43)" },

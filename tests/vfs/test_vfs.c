@@ -343,6 +343,72 @@ static void test_open_reaps_orphans_first(void)
 }
 
 /* -------------------------------------------------------------------------
+ * test_failed_open_keeps_no_fd
+ * When the device or fs layer refuses an open, vfs_open() returns -1 and the
+ * fd slot it picked stays free.
+ * ------------------------------------------------------------------------- */
+static void test_failed_open_keeps_no_fd(void)
+{
+    BEGIN_TEST(failed_open_returns_minus_one_and_keeps_no_fd);
+    vfs_reset();
+
+    mock_fs_fail_open = true;
+    CHECK(vfs_open("/missing.txt", VFS_O_RDONLY) == -1, "a refused fs_open must give -1");
+    mock_fs_fail_open = false;
+
+    mock_dev_fail_open = true;
+    CHECK(vfs_open("/dev/console", VFS_O_RDWR) == -1, "a refused dev_open must give -1");
+    mock_dev_fail_open = false;
+
+    /* Every one of the VFS_MAX_OPEN slots is still free. */
+    bool all_ok = true;
+    for (uint32_t i = 0u; i < VFS_MAX_OPEN; i++) {
+        all_ok = all_ok && vfs_open("/f.txt", VFS_O_RDONLY) >= 0;
+    }
+    CHECK(all_ok, "failed opens must not use up fd slots");
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
+ * test_device_path_must_match_exactly
+ * Only a whole mount path is a device: a prefix, a longer path or another
+ * case goes to the filesystem.
+ * ------------------------------------------------------------------------- */
+static void test_device_path_must_match_exactly(void)
+{
+    BEGIN_TEST(device_path_must_match_exactly);
+    vfs_reset();
+
+    static const char *const not_devices[] = {
+        "/dev/con", "/dev/console2", "/DEV/console", "dev/console", "/dev/", "",
+    };
+    bool to_fs = true;
+    for (size_t i = 0; i < sizeof(not_devices) / sizeof(not_devices[0]); i++) {
+        int before = mock_fs_open_calls;
+        int fd = vfs_open(not_devices[i], VFS_O_RDONLY);
+        to_fs = to_fs && fd >= 0 && mock_fs_open_calls == before + 1;
+        vfs_close(fd);
+    }
+    CHECK(to_fs, "paths that are not exactly a mount must go to the filesystem");
+    CHECK(mock_dev_open_calls == 0, "and never to the device layer");
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
+ * test_mount_null_path_fails
+ * ------------------------------------------------------------------------- */
+static void test_mount_null_path_fails(void)
+{
+    BEGIN_TEST(mount_null_path_returns_minus_one);
+    vfs_reset();
+    CHECK(vfs_mount_dev(NULL, DEV_CONSOLE) == -1, "vfs_mount_dev(NULL) must return -1");
+    CHECK(vfs_mount_dev("/dev/extra", DEV_CONSOLE) == 0, "a new path mounts");
+    int fd = vfs_open("/dev/extra", VFS_O_RDWR);
+    CHECK(fd >= 0 && mock_last_dev_opened == DEV_CONSOLE, "and opens its device");
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
  * main
  * ------------------------------------------------------------------------- */
 int main(void)
@@ -364,6 +430,9 @@ int main(void)
     test_dead_owner_fds_are_reaped();
     test_reused_pid_fds_are_reaped();
     test_open_reaps_orphans_first();
+    test_failed_open_keeps_no_fd();
+    test_device_path_must_match_exactly();
+    test_mount_null_path_fails();
 
     SUMMARY();
 }

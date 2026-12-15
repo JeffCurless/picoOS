@@ -346,6 +346,24 @@ static void test_event_flags_clear_bits(void)
     END_TEST();
 }
 
+static void test_event_flags_clear_unset_bits_is_harmless(void)
+{
+    BEGIN_TEST(event_flags_clear_of_unset_bits_changes_nothing);
+    event_flags_t e;
+    event_flags_init(&e);
+    event_flags_set(&e, 0x0Fu);
+
+    event_flags_clear(&e, 0xF0u);
+    CHECK(e.flags == 0x0Fu, "clearing bits that are not set must change nothing");
+    event_flags_clear(&e, 0u);
+    CHECK(e.flags == 0x0Fu, "clearing an empty mask must change nothing");
+    event_flags_set(&e, 0u);
+    CHECK(e.flags == 0x0Fu, "setting an empty mask must change nothing");
+    event_flags_clear(&e, 0xFFFFFFFFu);
+    CHECK(e.flags == 0u, "clearing every bit leaves none set");
+    END_TEST();
+}
+
 static void test_event_flags_set_does_not_clear_others(void)
 {
     BEGIN_TEST(event_flags_set_does_not_clear_other_bits);
@@ -542,6 +560,99 @@ static void test_mqueue_msg_content_integrity(void)
     }
     CHECK(all_ok, "all received payloads must exactly match the sent payloads");
 
+    END_TEST();
+}
+
+/* mqueue_try_send / mqueue_try_recv: the non-blocking pair (safe in IRQs). */
+static void test_mqueue_try_send_recv(void)
+{
+    BEGIN_TEST(mqueue_try_send_and_try_recv_succeed);
+    static mqueue_t q;
+    mqueue_init(&q, sizeof(uint32_t));
+
+    uint32_t in = 0x1234u, out = 0u;
+    CHECK(mqueue_try_send(&q, &in), "try_send to an empty queue must succeed");
+    CHECK(q.count == 1u, "count must be 1 after try_send");
+    CHECK(mqueue_try_recv(&q, &out), "try_recv from a non-empty queue must succeed");
+    CHECK(out == 0x1234u, "try_recv must return the message sent");
+    CHECK(q.count == 0u, "count must be 0 after try_recv");
+
+    /* They share the ring with the blocking calls. */
+    in = 7u;
+    mqueue_send(&q, &in);
+    CHECK(mqueue_try_recv(&q, &out) && out == 7u, "try_recv takes what send queued");
+    in = 8u;
+    CHECK(mqueue_try_send(&q, &in), "try_send to an empty queue must succeed");
+    mqueue_recv(&q, &out);
+    CHECK(out == 8u, "recv takes what try_send queued");
+    END_TEST();
+}
+
+static void test_mqueue_try_send_full_refused(void)
+{
+    BEGIN_TEST(mqueue_try_send_on_full_queue_is_refused);
+    static mqueue_t q;
+    mqueue_init(&q, sizeof(uint32_t));
+
+    bool all_ok = true;
+    for (uint32_t i = 0u; i < MQ_MAX_MSG; i++) {
+        all_ok = all_ok && mqueue_try_send(&q, &i);
+    }
+    CHECK(all_ok, "MQ_MAX_MSG try_sends must all succeed");
+
+    uint32_t extra = 0xDEADu;
+    CHECK(!mqueue_try_send(&q, &extra), "try_send to a full queue must return false");
+    CHECK(q.count == MQ_MAX_MSG, "a refused try_send must not change count");
+    CHECK(q.send_waiters == NULL, "and must not wait");
+
+    /* Nothing was overwritten: the queue still holds 0..MQ_MAX_MSG-1. */
+    bool order_ok = true;
+    for (uint32_t i = 0u; i < MQ_MAX_MSG; i++) {
+        uint32_t out = 0xFFFFFFFFu;
+        order_ok = order_ok && mqueue_try_recv(&q, &out) && out == i;
+    }
+    CHECK(order_ok, "the queued messages are intact and in order");
+
+    /* Room again after one is taken. */
+    CHECK(mqueue_try_send(&q, &extra), "try_send succeeds once there is room");
+    END_TEST();
+}
+
+static void test_mqueue_try_recv_empty_refused(void)
+{
+    BEGIN_TEST(mqueue_try_recv_on_empty_queue_is_refused);
+    static mqueue_t q;
+    mqueue_init(&q, sizeof(uint32_t));
+
+    uint32_t out = 0xA5A5A5A5u;
+    CHECK(!mqueue_try_recv(&q, &out), "try_recv from an empty queue must return false");
+    CHECK(out == 0xA5A5A5A5u, "a refused try_recv must not touch the buffer");
+    CHECK(q.count == 0u && q.head == 0u && q.tail == 0u, "nor the queue");
+    CHECK(q.recv_waiters == NULL, "and must not wait");
+
+    uint32_t in = 1u;
+    mqueue_send(&q, &in);
+    mqueue_recv(&q, &out);
+    CHECK(!mqueue_try_recv(&q, &out), "drained again: try_recv must return false");
+    END_TEST();
+}
+
+/* Exactly msg_size bytes are copied: bytes past it are never touched. */
+static void test_mqueue_copies_only_msg_size(void)
+{
+    BEGIN_TEST(mqueue_copies_only_msg_size_bytes);
+    static mqueue_t q;
+    mqueue_init(&q, 4u);
+
+    uint8_t in[8]  = {1, 2, 3, 4, 5, 6, 7, 8};
+    uint8_t out[8];
+    memset(out, 0xEE, sizeof(out));
+    mqueue_send(&q, in);
+    mqueue_recv(&q, out);
+    CHECK(memcmp(out, in, 4) == 0, "the first msg_size bytes arrive");
+    bool tail_ok = true;
+    for (int i = 4; i < 8; i++) { tail_ok = tail_ok && out[i] == 0xEEu; }
+    CHECK(tail_ok, "bytes past msg_size are left alone");
     END_TEST();
 }
 
@@ -967,6 +1078,7 @@ int main(void)
     test_event_flags_set_individual_bits();
     test_event_flags_clear_bits();
     test_event_flags_set_does_not_clear_others();
+    test_event_flags_clear_unset_bits_is_harmless();
     test_event_flags_all_32_bits();
     test_event_flags_wait_any_already_set();
     test_event_flags_wait_all_already_set();
@@ -981,6 +1093,10 @@ int main(void)
     test_mqueue_drain_to_empty();
     test_mqueue_msg_content_integrity();
     test_mqueue_interleaved_send_recv();
+    test_mqueue_try_send_recv();
+    test_mqueue_try_send_full_refused();
+    test_mqueue_try_recv_empty_refused();
+    test_mqueue_copies_only_msg_size();
     test_kill_blocked_semaphore_waiter();
     test_kill_blocked_event_waiter();
     test_kill_of_a_reused_tcb();

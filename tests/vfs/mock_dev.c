@@ -14,7 +14,8 @@
 /*
  * tests/vfs/mock_dev.c — device-layer stub for host-native vfs tests.
  *
- * All functions succeed (return 0 / bytes requested).  Call counters let
+ * All functions succeed (return 0 / bytes requested), except dev_open()
+ * while mock_dev_fail_open is set.  Call counters let
  * tests verify that vfs.c dispatches to the device layer correctly.
  */
 
@@ -25,12 +26,14 @@
 int      mock_dev_open_calls  = 0;
 int      mock_dev_close_calls = 0;
 dev_id_t mock_last_dev_opened = DEV_COUNT;
+bool     mock_dev_fail_open   = false;
 
 void mock_dev_reset(void)
 {
     mock_dev_open_calls  = 0;
     mock_dev_close_calls = 0;
     mock_last_dev_opened = DEV_COUNT;
+    mock_dev_fail_open   = false;
 }
 
 void      dev_init(void)          {}
@@ -40,7 +43,7 @@ int dev_open(dev_id_t id)
 {
     mock_dev_open_calls++;
     mock_last_dev_opened = id;
-    return 0;
+    return mock_dev_fail_open ? -1 : 0;
 }
 
 int dev_read(dev_id_t id, uint8_t *buf, uint32_t len)
