@@ -25,12 +25,14 @@
 int mock_fs_open_calls  = 0;
 int mock_fs_close_calls = 0;
 int mock_fs_next_fd     = 0;
+bool mock_fs_fail_open  = false;
 
 void mock_fs_reset(void)
 {
     mock_fs_open_calls  = 0;
     mock_fs_close_calls = 0;
     mock_fs_next_fd     = 0;
+    mock_fs_fail_open   = false;
 }
 
 void fs_init(void) {}
@@ -39,7 +41,7 @@ int fs_open(const char *name, int mode)
 {
     (void)name; (void)mode;
     mock_fs_open_calls++;
-    return mock_fs_next_fd++;
+    return mock_fs_fail_open ? -1 : mock_fs_next_fd++;
 }
 
 int fs_read(int fd, uint8_t *buf, uint32_t n)

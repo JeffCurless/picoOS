@@ -12,7 +12,7 @@ entries are both, and say so.
 ## How this list works
 
 - **Numbers are permanent.** An issue keeps its number for life, and a number
-  is never reused. New issues take the next free number (**#59**).
+  is never reused. New issues take the next free number (**#60**).
 - **Severity:** *medium* means a user can hit it and it loses work or
   resources; *low* means narrow, cosmetic, or only reachable in unusual
   setups.
@@ -109,6 +109,7 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
+| 59 | `kmalloc()` of a size within 7 of `SIZE_MAX` (e.g. `0xFFFFFFFF`) wrapped to 0 when rounded up to 8 bytes and returned a zero-byte block instead of NULL. Found by the new negative API tests | unreleased | — |
 | 38 | Duplicated code: each `_dbg` lock variant in `sync.c` copied its function's wait loop, the queue functions copied the ring copy, and `fs write`/`fs append` each joined their arguments. One copy of each now | 0.7.4 | 47acdb4 |
 | 53 | WiFi console: a line or `fs write` one computer left unfinished was continued by the next, which also got input the first had sent and the shell had not read; `console.py --host` did not notice a reset board until something was typed | 0.7.3 | 265267b |
 | 52 | DHCP server: with all addresses taken, a new computer got the address of one still joined; a declined address was offered again and again | 0.7.3 | 265267b |

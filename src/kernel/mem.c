@@ -79,7 +79,9 @@ void kmem_init(void)
  * ------------------------------------------------------------------------- */
 void *kmalloc(size_t size)
 {
-    if (size == 0) {
+    /* Over HEAP_SIZE can never fit, and near SIZE_MAX ALIGN8() would wrap
+     * to 0 and hand out a zero-byte block. */
+    if (size == 0 || size > HEAP_SIZE) {
         return NULL;
     }
 

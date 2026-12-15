@@ -56,7 +56,7 @@ The kernel modules under test (`mem.c`, `sync.c`, `task.c`, `bluetooth.c`, `fs.c
 
 ## Test suites
 
-### 1 — `test_mem` (14 tests) — heap allocator
+### 1 — `test_mem` (16 tests) — heap allocator
 
 **Source**: `tests/mem/test_mem.c`  
 **Module under test**: `src/kernel/mem.c`  
@@ -71,6 +71,8 @@ The kernel modules under test (`mem.c`, `sync.c`, `task.c`, `bluetooth.c`, `fs.c
 | `single_byte_allocation` | 1-byte alloc succeeds, is writable, heap restored |
 | `pointer_alignment_8_bytes` | Every returned pointer is 8-byte aligned regardless of requested size |
 | `over_heap_size_returns_null` | `kmalloc(HEAP_SIZE + 1)` returns NULL without corruption |
+| `huge_size_returns_null` | Sizes near `SIZE_MAX` and `UINT32_MAX`, which wrap to 0 when rounded up to 8, return NULL instead of a zero-byte block |
+| `stats_null_pointers_and_totals` | `kmem_stats()` takes NULL for any output; used + free stays constant across an alloc and free |
 | `max_single_allocation` | Allocate the entire heap payload in one block; write end-to-end; heap restored on free |
 | `heap_exhaustion_and_restore` | Fill heap with 64-byte blocks; verify next alloc fails; free all; heap restored |
 | `write_patterns_no_corruption` | 14 preset sizes live simultaneously; byte-fill patterns intact across all allocations |
@@ -83,7 +85,7 @@ The kernel modules under test (`mem.c`, `sync.c`, `task.c`, `bluetooth.c`, `fs.c
 
 ---
 
-### 2 — `test_sync` (45 tests) — synchronisation primitives
+### 2 — `test_sync` (50 tests) — synchronisation primitives
 
 **Source**: `tests/sync/test_sync.c`  
 **Module under test**: `src/kernel/sync.c`  
@@ -128,7 +130,7 @@ The mock also provides `lock_deadlock_panic()`, which instead of halting capture
 | `semaphore_signal_then_wait_restores_count` | `signal` then `wait` returns count to its starting value |
 | `semaphore_multi_signal_multi_wait` | N signals followed by N waits returns count to 0 |
 
-#### Event flags (9 tests)
+#### Event flags (10 tests)
 
 | Test | What it verifies |
 |---|---|
@@ -136,13 +138,14 @@ The mock also provides `lock_deadlock_panic()`, which instead of halting capture
 | `event_flags_set_individual_bits` | Bits are OR'd in; unrelated bits are unaffected |
 | `event_flags_clear_bits` | Cleared bits become 0; other bits are preserved |
 | `event_flags_set_does_not_clear_other_bits` | Two consecutive `set` calls produce the union of both masks |
+| `event_flags_clear_of_unset_bits_changes_nothing` | Clearing bits that are not set, or an empty mask, and setting an empty mask leave the flags alone |
 | `event_flags_all_32_bits_set_and_clear` | All 32 bits can be set and cleared independently |
 | `event_flags_wait_any_condition_already_met` | `wait(any)` returns immediately when at least one mask bit is set |
 | `event_flags_wait_all_condition_already_met` | `wait(all)` returns immediately when every mask bit is set |
 | `event_flags_wait_any_partial_match_satisfied` | `wait(any)` with one of three mask bits set returns immediately |
 | `event_flags_set_wakes_only_waiters_whose_condition_is_met` | Four waiters with different masks and any/all; each `set` wakes exactly those whose own condition (`wait_mask`, `wait_for_all` in the TCB) now holds (#13) |
 
-#### Message queue (8 tests)
+#### Message queue (12 tests)
 
 | Test | What it verifies |
 |---|---|
@@ -154,6 +157,10 @@ The mock also provides `lock_deadlock_panic()`, which instead of halting capture
 | `mqueue_drain_to_empty` | Fill then drain; count returns to 0 |
 | `mqueue_message_content_integrity` | All `MQ_MAX_MSG` unique payloads match exactly on receive |
 | `mqueue_interleaved_send_recv` | Alternating sends and receives preserve order and empty the queue |
+| `mqueue_try_send_and_try_recv_succeed` | `mqueue_try_send`/`try_recv` carry a message, and share the ring with the blocking calls |
+| `mqueue_try_send_on_full_queue_is_refused` | On a full queue `try_send` returns false without waiting; count and queued messages are unchanged |
+| `mqueue_try_recv_on_empty_queue_is_refused` | On an empty queue `try_recv` returns false without waiting and leaves the buffer and queue untouched |
+| `mqueue_copies_only_msg_size_bytes` | Bytes of the receive buffer past `msg_size` are never written |
 
 #### Killing a waiter (4 tests)
 
@@ -182,7 +189,7 @@ These tests verify the instrumentation added to `sync.c` when `PICOOS_LOCK_DEBUG
 
 ---
 
-### 3 — `test_fs` and `test_fs_cs2` (32 tests each) — flash filesystem
+### 3 — `test_fs` and `test_fs_cs2` (36 tests each) — flash filesystem
 
 **Source**: `tests/fs/test_fs.c`  
 **Module under test**: `src/kernel/fs.c`  
@@ -218,6 +225,10 @@ Each test calls `fs_reset()` (helper in the test file) which calls `mock_flash_i
 | `append_extends_file` | Write N bytes, close; reopen with `O_APPEND`; write M bytes; total size is N+M and content is contiguous |
 | `append_across_cluster_boundary` | Appending past a part-full last cluster keeps the first cluster (not copied), grows the chain, leaks nothing |
 | `write_to_rdonly_fd_fails` | `fs_write` on a read-only fd returns -1 |
+| `open_missing_file_without_creat_fails` | Opening a missing file read-only, or for writing without `O_CREAT` (also with `O_TRUNC` or `O_APPEND`), or a NULL name fails and creates nothing; the write buffer stays free |
+| `delete_missing_file_fails` | `fs_delete` of a missing, empty, NULL or prefix name returns -1 and leaves other files alone; a second delete of a file returns -1 |
+| `bad_fd_read_write_close_fail` | read, write and close on -1, `FS_MAX_OPEN_FDS`, 1000, a never-opened and a closed fd return -1 |
+| `fd_table_full_refuses_then_recovers` | `FS_MAX_OPEN_FDS` opens succeed; one more (or a create) fails and leaves no file; closing one makes room |
 | `scratch_owner_single_writer_enforcement` | A second write-mode open while the first is still open returns -1; after the first is closed (even with nothing written) the next write open succeeds |
 | `reopen_resets_position_to_zero` | Closing and reopening a file for read starts at byte 0 regardless of how far the previous fd read |
 | `metadata_change_keeps_pending_write` | While one file is open for writing, creating another file and deleting a third (both commit the directory) must not disturb its unsaved data |
@@ -236,13 +247,13 @@ Each test calls `fs_reset()` (helper in the test file) which calls `mock_flash_i
 
 ---
 
-### 4 — `test_vfs` (14 tests) — VFS routing layer
+### 4 — `test_vfs` (17 tests) — VFS routing layer
 
 **Source**: `tests/vfs/test_vfs.c`  
 **Module under test**: `src/kernel/vfs.c`  
 **Mocks**: `tests/vfs/mock_dev.c`, `tests/vfs/mock_fs.c`
 
-The device mock (`mock_dev.c`) returns success for all operations and exposes `mock_dev_open_calls`, `mock_dev_close_calls`, and `mock_last_dev_opened` counters so tests can verify VFS dispatching.  The filesystem mock (`mock_fs.c`) returns incrementing fd values from `fs_open` and exposes `mock_fs_open_calls` and `mock_fs_close_calls`.
+The device mock (`mock_dev.c`) returns success for all operations (`dev_open` fails while `mock_dev_fail_open` is set) and exposes `mock_dev_open_calls`, `mock_dev_close_calls`, and `mock_last_dev_opened` counters so tests can verify VFS dispatching.  The filesystem mock (`mock_fs.c`) returns incrementing fd values from `fs_open` (-1 while `mock_fs_fail_open` is set) and exposes `mock_fs_open_calls` and `mock_fs_close_calls`.
 
 Each test calls `vfs_reset()` (helper in the test file) which calls `vfs_init()` to re-register the four standard device mounts (`/dev/console`, `/dev/timer`, `/dev/flash`, `/dev/gpio`) and resets both mock call counters.
 
@@ -262,10 +273,13 @@ Each test calls `vfs_reset()` (helper in the test file) which calls `vfs_init()`
 | `dead_owner_fds_are_reaped` | Once the owner is gone, its file and device fds are closed through `fs_close`/`dev_close` and become invalid |
 | `reused_pid_fds_are_reaped` | Same PID with a new serial (the PID was reused) counts as gone |
 | `open_reaps_orphans_first` | A full table owned by a dead process does not block `vfs_open()` |
+| `failed_open_returns_minus_one_and_keeps_no_fd` | When `fs_open` or `dev_open` fails, `vfs_open` returns -1 and all `VFS_MAX_OPEN` slots stay free |
+| `device_path_must_match_exactly` | `/dev/con`, `/dev/console2`, `/DEV/console`, `dev/console`, `/dev/` and `""` go to the filesystem, never to a device |
+| `mount_null_path_returns_minus_one` | `vfs_mount_dev(NULL, …)` returns -1; a new path mounts and opens its device |
 
 ---
 
-### 5 — `test_task` (8 tests) — TIDs and the thread table
+### 5 — `test_task` (11 tests) — TIDs and the thread table
 
 **Source**: `tests/task/test_task.c`  
 **Module under test**: `src/kernel/task.c`, which the test includes, so that it can set `next_tid`  
@@ -285,6 +299,9 @@ The suite is built and run twice: `test_task` with the default 32 slots, and `te
 | `tids_wrap` | After 2³¹ − 1 the numbers start again at 1, never 0 or negative and never that of a live thread |
 | `the_last_free_slot_is_found_across_the_wrap` | The same with one free slot, for every slot and every distance from the wrap |
 | `process_ends_with_its_last_thread` | The PCB is freed with the last thread |
+| `process_creation_refusals` | `task_create_process` refuses PID 0, a PID in use and a full table; unknown PIDs are not found and `task_kill_process` of one returns false |
+| `alloc_pid_ranges` | `task_alloc_pid` gives 0 for an unknown range, stays inside its range, and never hands out a live PID |
+| `thread_creation_refusals` | A stack under `MIN_STACK_SIZE` and a process being killed are refused without writing `tid_out` or leaking the stack; `MIN_STACK_SIZE` itself is accepted |
 
 ---
 

@@ -58,6 +58,7 @@ The tests create files named `hwt_*.txt` and delete them afterwards. A
 | `test_29_locks.py` | More spinlocks than hardware locks, locks held inside each other, and event-flag waiters that each wait for other flags (#13) |
 | `test_30_stacks.py` | Runs every app that can run unattended, then reports each thread's peak stack use and a suggested `stack_size` |
 | `test_40_gpio.py` | What `/dev/gpio` allows and refuses (#16, #32). **Drives GPIO 22**, which must have nothing connected |
+| `test_41_api.py` | The app-facing API with good and bad arguments: every syscall (incl. an unknown number, bad fds, missing files, a free mutex, a kernel thread for `SYS_KILL`), the timer/flash ioctls and a bad device ID, `mqueue_try_*` on a full/empty queue, `kmalloc` refusals |
 | `test_45_demo.py` | A waiting `consumer` gets messages from every `producer` started after it (#10) |
 | `test_46_launch.py` | `run` arguments are freed (#34), an unknown app is reported, two runs of `pi` do not disturb each other (#19), and `AUTORUN=` and `BUTTONx=` lines are read (#23). Reboots, and puts an existing `config.txt` back |
 | `test_90_panic.py` | A CPU fault on either core and a stack overflow halt the system with a message, also while threads print (#58, #22). On a `PICOOS_LOCK_DEBUG` build, a thread blocked on a mutex past the timeout halts it with a report naming the waiter, the holder and the line of each lock. Resets the board with `picotool reboot -f` |
@@ -119,6 +120,7 @@ apps) handles those in two ways:
 | `kill-new` | self-checking | kills 10,000 threads, each at the moment it can first be found; none may run or leak memory. Then checks that threads made for one core start there (#55) |
 | `exit` | self-checking | 10,000 threads note their TID and end at once, half with `sys_exit()`, while the maker is interrupted at every tick; `SYS_THREAD_CREATE` must have returned that TID, and nothing may be left behind (#30, #56) |
 | `gpio` | self-checking | bad arguments and system pins are refused; an unused pin works at once; a pin used by PWM is left alone (#16, #32). Drives GPIO 22 |
+| `api` | self-checking | each syscall through `syscall_dispatch()`, `dev_ioctl()` on the timer, flash and console, `mqueue_try_*`, `kmutex_trylock` and `kmalloc`: what each must accept, and what it must refuse with an error. Creates and deletes `hwt_api.txt` |
 | `wake` | self-checking | times wake-ups from a sleep and from a semaphore against busy lower-priority threads on each core (limit 2.5 ms), then checks that three equal busy threads share two cores fairly while being interrupted (#41) |
 | `current` | self-checking | three threads keep changing core for 4 s and compare `CURRENT_TCB` with their own TCB (#42) |
 | `flash-wake` | self-checking | writes 20 files from a low-priority thread while a high one wakes at every tick and checks that core 1 is still counting (#43) |

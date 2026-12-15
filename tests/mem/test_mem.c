@@ -538,6 +538,65 @@ static void test_boundary_sizes(void)
 }
 
 /* -------------------------------------------------------------------------
+ * test_huge_size
+ * A size near SIZE_MAX must fail.  Rounding it up to 8 bytes wraps, and a
+ * wrapped size of 0 must not hand out a zero-byte block.
+ * ------------------------------------------------------------------------- */
+static void test_huge_size(void)
+{
+    BEGIN_TEST(huge_size_returns_null);
+    kmem_init();
+    capture_baseline();
+
+    static const size_t sizes[] = {
+        SIZE_MAX, SIZE_MAX - 6u, (size_t)UINT32_MAX, (size_t)UINT32_MAX - 6u,
+    };
+    bool all_null = true;
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        void *p = kmalloc(sizes[i]);
+        if (p != NULL) {
+            printf("    kmalloc(%zu) returned a block\n", sizes[i]);
+            all_null = false;
+            kfree(p);
+        }
+    }
+    CHECK(all_null, "kmalloc of a size that wraps when rounded must return NULL");
+    CHECK(heap_is_restored(), "heap must be unmodified after failed allocations");
+
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
+ * test_stats_null_and_consistent
+ * kmem_stats() accepts NULL for any output, and used + free stays constant.
+ * ------------------------------------------------------------------------- */
+static void test_stats_null_and_consistent(void)
+{
+    BEGIN_TEST(stats_null_pointers_and_totals);
+    kmem_init();
+
+    kmem_stats(NULL, NULL, NULL);   /* must not crash */
+    uint32_t u0, f0, l0;
+    kmem_stats(&u0, &f0, &l0);
+    CHECK(u0 == 0u, "a fresh heap has nothing used");
+    CHECK(l0 <= f0, "the largest block is not more than the free total");
+
+    void *p = kmalloc(100u);
+    CHECK(p != NULL, "allocation must succeed");
+    uint32_t u1, f1, l1;
+    kmem_stats(&u1, &f1, &l1);
+    CHECK(u1 > 0u && f1 < f0, "an allocation moves bytes from free to used");
+    CHECK(u1 + f1 == u0 + f0, "used + free stays the same");
+
+    kfree(p);
+    uint32_t u2, f2;
+    kmem_stats(&u2, &f2, NULL);
+    CHECK(u2 == 0u && f2 == f0, "freeing gives every byte back");
+
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
  * main
  * ------------------------------------------------------------------------- */
 int main(void)
@@ -550,6 +609,8 @@ int main(void)
     test_single_byte();
     test_pointer_alignment();
     test_over_heap_size();
+    test_huge_size();
+    test_stats_null_and_consistent();
     test_max_single_allocation();
     test_heap_exhaustion();
     test_write_patterns();
