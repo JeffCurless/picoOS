@@ -1300,6 +1300,75 @@ if (bt_scan_start(NULL, NULL) == 0) {                   // or bt_scan_start(cb, 
 `bt_scan()` and `bt_copy_scan_results()` only return -1.  `bt_get_scan_results()` is
 deprecated, like its WiFi counterpart.
 
+#### Game controller (requires `PICOOS_GAMEPAD_ENABLE`)
+
+Include: `src/kernel/gamepad.h`
+
+Off by default.  Turn it on with CMake `-DPICOOS_GAMEPAD=ON`, or with
+`set(PICOOS_GAMEPAD ON)` in a parent project before `add_subdirectory()`.  It needs
+Bluetooth, and it adds about 60 KB of flash and 6 KB of SRAM: BTstack's L2CAP,
+Security Manager, GATT client and HID hosts.
+
+The board pairs with one Bluetooth game controller and remembers it in BTstack's flash
+bank.  After that, the controller reconnects whenever it is switched on.
+`bt_init()` calls `gamepad_init()` before it powers on the radio.
+
+| Controller | Link | Notes |
+|------------|------|-------|
+| Xbox Wireless Controller (Series X\|S; One S/X model 1708 and later) | LE, HID over GATT | Current firmware. Fixed button layout |
+| Switch Pro Controller, and most wireless third-party Switch controllers | Classic HID | Switched to full 0x30 reports, sent every 15 ms |
+| Other Bluetooth gamepads | Classic or LE | Decoded from their HID report descriptor |
+| Original Xbox One controller (1537), dongle-only, wired-only | — | Not Bluetooth: cannot work |
+
+```c
+// Forget the remembered controller and look for one in pairing mode for 30 s.
+// Returns at once: 0, GP_ERR_NOTREADY (radio not up) or GP_ERR_BUSY (a bt scan runs).
+int rc = gamepad_pair(30000);
+gamepad_pair_cancel();
+gamepad_forget();
+
+gamepad_state_t g;
+if (gamepad_get(&g)) {            // false (and all zero) when not connected
+    // g.lx, g.ly, g.rx, g.ry: -1..1; x +1 = right, y +1 = up (away from you)
+    // g.lt, g.rt: 0..1
+    // g.buttons: GP_BTN_* bits
+    // g.age_ms: since the last report; g.streaming: reports come all the time
+}
+
+gamepad_info_t i;
+gamepad_info(&i);                 // link state, paired?, LE?, address, kind, name, counts
+```
+
+Buttons are named by **position**, as on an Xbox controller: `GP_BTN_A` is the bottom
+face button, `GP_BTN_B` the right one, `GP_BTN_X` the left and `GP_BTN_Y` the top.  On
+a Nintendo layout the bottom button is labelled B and the right one A.  The rest:
+`LB RB LT RT BACK START HOME LSTICK RSTICK UP DOWN LEFT RIGHT SHARE`.  `LT`/`RT` are
+set when a trigger is past half way.
+
+| `gamepad_link_t` | Meaning |
+|------------------|---------|
+| `GP_LINK_OFF` | Bluetooth not up yet |
+| `GP_LINK_UNPAIRED` | No controller remembered |
+| `GP_LINK_WAITING` | Paired; waiting for it to be switched on |
+| `GP_LINK_PAIRING` | Looking for a controller in pairing mode |
+| `GP_LINK_CONNECTING` | Connecting, pairing or re-encrypting |
+| `GP_LINK_CONNECTED` | Reports arriving |
+
+**Losing the controller.**  A controller that is switched off or goes out of range is
+noticed within the link supervision timeout.  picoOS sets that to 0.5 s on LE and 1 s
+on Classic; the Bluetooth default is 20 s.  Most controllers send a report only when
+something changes, so a quiet controller is not a lost one.  When `g.streaming` is true
+(Switch controllers), a large `g.age_ms` is a sign of trouble before the link drops.
+
+**Pairing** takes the first device that looks like a gamepad: a Classic class of device
+"peripheral, gamepad or joystick", or an LE advertisement with the gamepad or joystick
+appearance, or with the HID service and a name containing "Controller" or "Gamepad".
+While pairing, `bt_scan()` and `bt_scan_start()` refuse, and `gamepad_pair()` refuses
+while a scan runs.  Pairing writes the flash bank from the async context.  That works
+because the async context runs on core 0, where `flash_safe_execute()` can pause core 1.
+
+The `gamepad` shell command: `gamepad [status|pair [s]|cancel|forget|watch [s]]`.
+
 ---
 
 ### 6.7 Flash
@@ -1752,5 +1821,6 @@ in `devices[]` in `dev.c`, and a `vfs_mount_dev()` line in `vfs_init()`.
 | Function | Purpose |
 |----------|---------|
 | `bt_scan_poll()` | Called by `wifi-poll` every 10 ms to publish windows and restart the inquiry |
+| `gamepad_init()` | Called by `bt_init()` before the radio is powered on (`PICOOS_GAMEPAD_ENABLE`) |
 | `scanbuf_init`, `scanbuf_publish`, `scanbuf_take` | Swap the three lists of a continuous scan. No locking of their own |
 | `dhcpd_init`, `dhcpd_handle` | Turn a DHCP request into a reply. No network code, so the host tests run them |
