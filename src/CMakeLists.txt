@@ -2,7 +2,7 @@
 # Version
 # ---------------------------------------------------------------------------
 set(PICOOS_VERSION_MAJOR 0)
-set(PICOOS_VERSION_MINOR 8)
+set(PICOOS_VERSION_MINOR 9)
 set(PICOOS_VERSION_EDIT 0)
 
 message(STATUS "picoOS version        : ${PICOOS_VERSION_MAJOR}.${PICOOS_VERSION_MINOR}.${PICOOS_VERSION_EDIT}")
@@ -178,6 +178,24 @@ endif()
 message(STATUS "picoOS Bluetooth      : ${PICOOS_HAS_BT}")
 
 # ---------------------------------------------------------------------------
+# Game controller (kernel/gamepad.c): pairs with one Bluetooth gamepad
+# (Classic HID or HID over GATT) and decodes its sticks and buttons.  Off by
+# default: it turns on BTstack's connection support (L2CAP, Security Manager,
+# GATT client, HID hosts), which costs about 60 KB of flash and 6 KB of SRAM.
+#   cmake -B builds/x -DPICOOS_GAMEPAD=ON
+# or, in a parent project, set(PICOOS_GAMEPAD ON) before add_subdirectory().
+# ---------------------------------------------------------------------------
+option(PICOOS_GAMEPAD "Bluetooth game controller support (requires Bluetooth)" OFF)
+
+if(PICOOS_HAS_BT AND PICOOS_GAMEPAD)
+    set(PICOOS_HAS_GAMEPAD ON)
+else()
+    set(PICOOS_HAS_GAMEPAD OFF)
+endif()
+
+message(STATUS "picoOS gamepad        : ${PICOOS_HAS_GAMEPAD}")
+
+# ---------------------------------------------------------------------------
 # The board's own WiFi network: access point, DHCP server and the shell over
 # TCP (wifi_ap.c, dhcpd.c, netcon.c).  One switch, because each needs the one
 # before it.  They take about 9 KB of SRAM and 6 KB of flash.
@@ -317,6 +335,10 @@ endif()
 
 if(PICOOS_HAS_BT)
     list(APPEND PICOOS_SOURCES kernel/bluetooth.c)
+endif()
+
+if(PICOOS_HAS_GAMEPAD)
+    list(APPEND PICOOS_SOURCES kernel/gamepad.c)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -545,6 +567,10 @@ endif()
 
 if(PICOOS_HAS_BT)
     target_compile_definitions(picoos PRIVATE PICOOS_BT_ENABLE=1)
+endif()
+
+if(PICOOS_HAS_GAMEPAD)
+    target_compile_definitions(picoos PRIVATE PICOOS_GAMEPAD_ENABLE=1)
 endif()
 
 if(PICOOS_LOCK_DEBUG)
