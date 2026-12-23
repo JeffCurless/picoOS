@@ -1390,7 +1390,7 @@ Include: `src/kernel/fs.h` (or use VFS paths — preferred for read/write).
 
 The filesystem is flash-backed: it starts 1 MB into flash and takes the rest of it, less
 the last 12 KB, where BTstack keeps its pairing keys: about 1 MB on RP2040 boards, 3 MB on
-RP2350 and 15 MB on the Pimoroni Pico Plus 2 W.  A file is a
+RP2350 and 15 MB on the Pimoroni Pico Plus 2 W and the SparkFun XRP Controller.  A file is a
 chain of clusters (4 KB; 8 KB on the Plus 2 W) linked by an allocation table that fits in
 one 4 KB sector, so a file can use all the free space (`ls` shows it).
 

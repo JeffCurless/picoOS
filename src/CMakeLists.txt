@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------------------
 set(PICOOS_VERSION_MAJOR 0)
 set(PICOOS_VERSION_MINOR 9)
-set(PICOOS_VERSION_EDIT 0)
+set(PICOOS_VERSION_EDIT 1)
 
 message(STATUS "picoOS version        : ${PICOOS_VERSION_MAJOR}.${PICOOS_VERSION_MINOR}.${PICOOS_VERSION_EDIT}")
 
@@ -106,8 +106,9 @@ message(STATUS "picoOS LED shell      : ${PICOOS_LED_SHELL}")
 # The filesystem takes the flash past the first 1 MB, up to the last 12 KB.
 # Its allocation table is one 4 KB sector (at most 2040 clusters), so a
 # region of more than about 8 MB uses clusters of several sectors: the
-# Plus 2 W's gives 1916 clusters of 8 KB.  See src/kernel/fs.h.
-if(PICO_BOARD MATCHES "^pimoroni_pico_plus2")
+# Plus 2 W's gives 1916 clusters of 8 KB.  See src/kernel/fs.h.  The SparkFun
+# XRP Controller has the same chip, flash and PSRAM as the Plus 2 W.
+if(PICO_BOARD MATCHES "^pimoroni_pico_plus2" OR PICO_BOARD STREQUAL "sparkfun_xrp_controller")
     set(PICOOS_PLATFORM_STR "RP2350B, dual ARM Cortex-M33 (150 MHz max)")
     set(PICOOS_SRAM_STR     "520 KB (+ 8 MB PSRAM, unused)")
     set(PICOOS_FLASH_STR    "16 MB QSPI (XIP)")
