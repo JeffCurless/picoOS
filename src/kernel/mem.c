@@ -131,6 +131,13 @@ void kfree(void *ptr)
         return;
     }
 
+    /* Ignore memory that is not from the heap: freeing it would link it in. */
+    uintptr_t addr  = (uintptr_t)ptr;
+    uintptr_t start = (uintptr_t)heap_memory;
+    if (addr < start + HEADER_SIZE || addr >= start + HEAP_SIZE) {
+        return;
+    }
+
     /* Recover the block header. */
     struct heap_block *blk =
         (struct heap_block *)((uint8_t *)ptr - HEADER_SIZE);

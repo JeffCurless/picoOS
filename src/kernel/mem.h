@@ -56,6 +56,9 @@ void *kmalloc(size_t size);
  * kfree — release a block previously returned by kmalloc.
  *         Adjacent free blocks are coalesced immediately.  NULL is
  *         ignored.  Any thread may free a block, but only once.
+ *         Pass only pointers that kmalloc returned.  An address outside
+ *         the heap is ignored; a wrong address inside it is not detected
+ *         and corrupts the heap.
  */
 void kfree(void *ptr);
 
