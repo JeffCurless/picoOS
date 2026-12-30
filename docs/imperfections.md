@@ -52,7 +52,7 @@ Over time, small allocations fragment the low end of the heap and large
 requests fail even when total free space is sufficient. Fragmentation is
 visible via the `mem` shell command.
 
-**File:line**: `src/kernel/mem.c:80` (`kmalloc`; first-fit search at line 92)
+**File:line**: `src/kernel/mem.c:80` (`kmalloc`; first-fit search at line 94)
 
 **Better implementation**: A buddy allocator eliminates external fragmentation
 for power-of-two sizes and has O(log n) alloc/free. A slab allocator layered

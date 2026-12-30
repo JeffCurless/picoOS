@@ -489,6 +489,20 @@ ln -sf builds/picow/compile_commands.json compile_commands.json
 
 Then open the project root in your editor.
 
+### Qt Creator
+
+The repository opens as a normal CMake project.  `CMakePresets.json` supplies one preset for each of the 15 board/display variants, so no kit has to be set up by hand.  It needs CMake 3.21 or newer and Ninja (`sudo apt install ninja-build`), and `PICO_SDK_PATH` must be set in the environment Qt Creator starts from.  In `~/.profile` it applies to the desktop menu after you log in again; `PICOTOOL_FETCH_FROM_GIT_PATH` belongs there too if you use it.
+
+1. **File > Open File or Project…** and choose `CMakeLists.txt` in the repository root.
+2. On the **Configure Project** page, clear **Select all kits**, tick the variants you want (for example *Pico W, Display Pack*) and click **Configure Project**.  Do not use the *Desktop* kit: it has the wrong compiler.
+3. Build with the hammer button or Ctrl+B.  Switch variants with the kit selector above the Run button.
+
+In the project tree, **picoos_files** holds all of picoOS in its directory layout: sources, headers, tests, tools, hardware tests and docs.  The **picoos** target under `src` lists what the current variant compiles, mixed with the Pico SDK's own sources.  Choose a WiFi board if you want code completion in the WiFi/BT files.
+
+The output goes to `builds/ide_<board>_<ND|D|D2>/src/`, apart from the directories of `./build`; the images are not copied to `kits/`.  `./clean` removes these directories too.  The Run button cannot start the firmware on a board: flash it as in section 7.  To work on the host tests, open `tests/CMakeLists.txt` as a second project with the *Desktop* kit.
+
+The same presets work on the command line: `cmake --preset picow_D && cmake --build --preset picow_D`.
+
 ### VS Code extensions
 
 - **C/C++** or **clangd** — language server

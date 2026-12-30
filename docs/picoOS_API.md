@@ -1596,6 +1596,11 @@ kmem_stats(&used, &free_bytes, &largest);
 // largest  — largest single contiguous free allocation available
 ```
 
+Pass `kfree` only a pointer that `kmalloc` returned, and only once.  An address outside the
+heap (a static or local variable, memory from `malloc`) is ignored.  A wrong address inside
+the heap, such as the middle of a block or a block already freed, is not detected and can
+corrupt the heap.
+
 Any pointer passed to `kmem_stats` may be `NULL`.  The memory is not cleared.  There is one
 heap for everyone and no record of who owns a block, so what a thread does not free before
 it ends, or is killed, is lost until the next reset.  Use these functions, not

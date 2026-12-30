@@ -1,0 +1,255 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/builds/ide_${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_C_COMPILER": {
+          "type": "STRING",
+          "value": "arm-none-eabi-gcc"
+        },
+        "CMAKE_CXX_COMPILER": {
+          "type": "STRING",
+          "value": "arm-none-eabi-g++"
+        }
+      }
+    },
+    {
+      "name": "pico_ND",
+      "displayName": "Pico, no display",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pico",
+        "PICOOS_DISPLAY_ENABLE": "OFF",
+        "PICOOS_DISPLAY_PACK2": "OFF"
+      }
+    },
+    {
+      "name": "pico_D",
+      "displayName": "Pico, Display Pack",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pico",
+        "PICOOS_DISPLAY_ENABLE": "ON",
+        "PICOOS_DISPLAY_PACK2": "OFF"
+      }
+    },
+    {
+      "name": "pico_D2",
+      "displayName": "Pico, Display Pack 2",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pico",
+        "PICOOS_DISPLAY_ENABLE": "ON",
+        "PICOOS_DISPLAY_PACK2": "ON"
+      }
+    },
+    {
+      "name": "picow_ND",
+      "displayName": "Pico W, no display",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pico_w",
+        "PICOOS_DISPLAY_ENABLE": "OFF",
+        "PICOOS_DISPLAY_PACK2": "OFF"
+      }
+    },
+    {
+      "name": "picow_D",
+      "displayName": "Pico W, Display Pack",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pico_w",
+        "PICOOS_DISPLAY_ENABLE": "ON",
+        "PICOOS_DISPLAY_PACK2": "OFF"
+      }
+    },
+    {
+      "name": "picow_D2",
+      "displayName": "Pico W, Display Pack 2",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pico_w",
+        "PICOOS_DISPLAY_ENABLE": "ON",
+        "PICOOS_DISPLAY_PACK2": "ON"
+      }
+    },
+    {
+      "name": "pico2_ND",
+      "displayName": "Pico 2, no display",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pico2",
+        "PICOOS_DISPLAY_ENABLE": "OFF",
+        "PICOOS_DISPLAY_PACK2": "OFF"
+      }
+    },
+    {
+      "name": "pico2_D",
+      "displayName": "Pico 2, Display Pack",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pico2",
+        "PICOOS_DISPLAY_ENABLE": "ON",
+        "PICOOS_DISPLAY_PACK2": "OFF"
+      }
+    },
+    {
+      "name": "pico2_D2",
+      "displayName": "Pico 2, Display Pack 2",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pico2",
+        "PICOOS_DISPLAY_ENABLE": "ON",
+        "PICOOS_DISPLAY_PACK2": "ON"
+      }
+    },
+    {
+      "name": "pico2w_ND",
+      "displayName": "Pico 2 W, no display",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pico2_w",
+        "PICOOS_DISPLAY_ENABLE": "OFF",
+        "PICOOS_DISPLAY_PACK2": "OFF"
+      }
+    },
+    {
+      "name": "pico2w_D",
+      "displayName": "Pico 2 W, Display Pack",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pico2_w",
+        "PICOOS_DISPLAY_ENABLE": "ON",
+        "PICOOS_DISPLAY_PACK2": "OFF"
+      }
+    },
+    {
+      "name": "pico2w_D2",
+      "displayName": "Pico 2 W, Display Pack 2",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pico2_w",
+        "PICOOS_DISPLAY_ENABLE": "ON",
+        "PICOOS_DISPLAY_PACK2": "ON"
+      }
+    },
+    {
+      "name": "pico2pw_ND",
+      "displayName": "Pico Plus 2 W, no display",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pimoroni_pico_plus2_w_rp2350",
+        "PICOOS_DISPLAY_ENABLE": "OFF",
+        "PICOOS_DISPLAY_PACK2": "OFF"
+      }
+    },
+    {
+      "name": "pico2pw_D",
+      "displayName": "Pico Plus 2 W, Display Pack",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pimoroni_pico_plus2_w_rp2350",
+        "PICOOS_DISPLAY_ENABLE": "ON",
+        "PICOOS_DISPLAY_PACK2": "OFF"
+      }
+    },
+    {
+      "name": "pico2pw_D2",
+      "displayName": "Pico Plus 2 W, Display Pack 2",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_BOARD": "pimoroni_pico_plus2_w_rp2350",
+        "PICOOS_DISPLAY_ENABLE": "ON",
+        "PICOOS_DISPLAY_PACK2": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "pico_ND",
+      "displayName": "Pico, no display",
+      "configurePreset": "pico_ND"
+    },
+    {
+      "name": "pico_D",
+      "displayName": "Pico, Display Pack",
+      "configurePreset": "pico_D"
+    },
+    {
+      "name": "pico_D2",
+      "displayName": "Pico, Display Pack 2",
+      "configurePreset": "pico_D2"
+    },
+    {
+      "name": "picow_ND",
+      "displayName": "Pico W, no display",
+      "configurePreset": "picow_ND"
+    },
+    {
+      "name": "picow_D",
+      "displayName": "Pico W, Display Pack",
+      "configurePreset": "picow_D"
+    },
+    {
+      "name": "picow_D2",
+      "displayName": "Pico W, Display Pack 2",
+      "configurePreset": "picow_D2"
+    },
+    {
+      "name": "pico2_ND",
+      "displayName": "Pico 2, no display",
+      "configurePreset": "pico2_ND"
+    },
+    {
+      "name": "pico2_D",
+      "displayName": "Pico 2, Display Pack",
+      "configurePreset": "pico2_D"
+    },
+    {
+      "name": "pico2_D2",
+      "displayName": "Pico 2, Display Pack 2",
+      "configurePreset": "pico2_D2"
+    },
+    {
+      "name": "pico2w_ND",
+      "displayName": "Pico 2 W, no display",
+      "configurePreset": "pico2w_ND"
+    },
+    {
+      "name": "pico2w_D",
+      "displayName": "Pico 2 W, Display Pack",
+      "configurePreset": "pico2w_D"
+    },
+    {
+      "name": "pico2w_D2",
+      "displayName": "Pico 2 W, Display Pack 2",
+      "configurePreset": "pico2w_D2"
+    },
+    {
+      "name": "pico2pw_ND",
+      "displayName": "Pico Plus 2 W, no display",
+      "configurePreset": "pico2pw_ND"
+    },
+    {
+      "name": "pico2pw_D",
+      "displayName": "Pico Plus 2 W, Display Pack",
+      "configurePreset": "pico2pw_D"
+    },
+    {
+      "name": "pico2pw_D2",
+      "displayName": "Pico Plus 2 W, Display Pack 2",
+      "configurePreset": "pico2pw_D2"
+    }
+  ]
+}

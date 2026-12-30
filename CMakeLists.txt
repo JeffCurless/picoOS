@@ -41,3 +41,25 @@ set(CMAKE_CXX_STANDARD 17)
 pico_sdk_init()
 
 add_subdirectory(src)
+
+# ---------------------------------------------------------------------------
+# IDE file list
+#
+# An IDE such as Qt Creator shows only the files that belong to a target.
+# "picoos_files" builds nothing and is not part of "all": it lists every file
+# worth editing (headers, sources this variant does not compile, tests, tools,
+# hardware tests, docs), so the whole tree is in the project view.
+# Parent projects add only src/, so they never see it.
+# ---------------------------------------------------------------------------
+file(GLOB_RECURSE _ide_files CONFIGURE_DEPENDS
+    src/*.c     src/*.h     src/*.S     src/*.ld
+    tests/*.c   tests/*.h   tests/*.py  tests/CMakeLists.txt
+    tools/*.py  hwtest/*.py hwtest/*.md docs/*.md  docs/*.py)
+list(APPEND _ide_files
+    ${CMAKE_SOURCE_DIR}/README.md
+    ${CMAKE_SOURCE_DIR}/build
+    ${CMAKE_SOURCE_DIR}/clean
+    ${CMAKE_SOURCE_DIR}/pyproject.toml)
+
+add_custom_target(picoos_files SOURCES ${_ide_files})
+source_group(TREE ${CMAKE_SOURCE_DIR} FILES ${_ide_files})
