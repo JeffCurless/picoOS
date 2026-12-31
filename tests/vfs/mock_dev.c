@@ -20,6 +20,7 @@
  */
 
 #include "mock_dev.h"
+#include "vfs.h"
 #include "dev.h"
 #include <stddef.h>
 
@@ -27,6 +28,11 @@ int      mock_dev_open_calls  = 0;
 int      mock_dev_close_calls = 0;
 dev_id_t mock_last_dev_opened = DEV_COUNT;
 bool     mock_dev_fail_open   = false;
+dev_id_t mock_last_ioctl_dev  = DEV_COUNT;
+uint32_t mock_last_ioctl_cmd  = 0u;
+int      mock_ioctl_result    = 0;
+bool     mock_ioctl_uses_vfs  = false;
+bool     mock_ioctl_vfs_ok    = false;
 
 void mock_dev_reset(void)
 {
@@ -34,6 +40,11 @@ void mock_dev_reset(void)
     mock_dev_close_calls = 0;
     mock_last_dev_opened = DEV_COUNT;
     mock_dev_fail_open   = false;
+    mock_last_ioctl_dev  = DEV_COUNT;
+    mock_last_ioctl_cmd  = 0u;
+    mock_ioctl_result    = 0;
+    mock_ioctl_uses_vfs  = false;
+    mock_ioctl_vfs_ok    = false;
 }
 
 void      dev_init(void)          {}
@@ -60,8 +71,15 @@ int dev_write(dev_id_t id, const uint8_t *buf, uint32_t len)
 
 int dev_ioctl(dev_id_t id, uint32_t cmd, void *arg)
 {
-    (void)id; (void)cmd; (void)arg;
-    return 0;
+    (void)arg;
+    mock_last_ioctl_dev = id;
+    mock_last_ioctl_cmd = cmd;
+    /* A driver that uses the VFS itself: this would find vfs_lock taken. */
+    if (mock_ioctl_uses_vfs) {
+        int fd = vfs_open("/dev/timer", VFS_O_RDONLY);
+        mock_ioctl_vfs_ok = fd >= 0 && vfs_close(fd) == 0;
+    }
+    return mock_ioctl_result;
 }
 
 void dev_close(dev_id_t id)

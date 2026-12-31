@@ -24,6 +24,13 @@
 #include "../drivers/led.h"
 #endif
 
+#ifdef PICOOS_WIFI_ENABLE
+#include "wifi.h"
+#endif
+#ifdef PICOOS_BT_ENABLE
+#include "bluetooth.h"
+#endif
+
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -469,17 +476,37 @@ static device_t devices[DEV_COUNT] = {
         .close = led_close,
     },
 #endif
+#ifdef PICOOS_WIFI_ENABLE
+    /* Control only: data would go through vfs_read(), which holds the lock of
+     * the whole VFS while the driver runs. */
+    [DEV_NETWORK] = {
+        .id    = DEV_NETWORK,
+        .name  = "network",
+        .open  = wifi_dev_open,
+        .ioctl = wifi_dev_ioctl,
+    },
+#endif
+#ifdef PICOOS_BT_ENABLE
+    [DEV_BLUETOOTH] = {
+        .id    = DEV_BLUETOOTH,
+        .name  = "bluetooth",
+        .open  = bt_dev_open,
+        .ioctl = bt_dev_ioctl,
+    },
+#endif
+    /* DEV_PROJECT and up: empty until dev_register() */
 };
+
+static kmutex_t s_register;     /* one dev_register() at a time */
 
 /* dev_init — initialise the device layer.
  *
- * The device table is statically initialised at compile time; only the console
- * lock needs setting up.  This function is also a hook in the boot sequence, so
- * that future phases can register dynamic devices
- * (e.g. I2C, SPI peripherals) here without changing main.c. */
+ * picoOS's own devices are in the table at compile time; only the locks need
+ * setting up.  Projects add theirs later, with dev_register(). */
 void dev_init(void)
 {
     kmutex_init(&s_console);
+    kmutex_init(&s_register);
 #ifdef PICOOS_DISPLAY_ENABLE
     display_shell_register();   /* register 'display' shell command (no-op if PICOOS_DISPLAY_SHELL unset) */
     dev_open(DEV_DISPLAY);      /* eager init — hardware ready before scheduler starts, splash fires here */
@@ -491,10 +518,32 @@ void dev_init(void)
 
 device_t *dev_get(dev_id_t id)
 {
-    if (id >= DEV_COUNT) {
+    if (id >= DEV_COUNT || devices[id].name == NULL) {
         return NULL;
     }
     return &devices[id];
+}
+
+int dev_register(const device_t *dev)
+{
+    if (dev == NULL || dev->name == NULL) { return -1; }
+
+    int id = -1;
+    kmutex_lock(&s_register);
+    for (int i = (int)DEV_PROJECT; i < (int)DEV_COUNT; i++) {
+        if (devices[i].name == NULL) {
+            device_t d = *dev;
+            d.id   = (dev_id_t)i;
+            d.name = NULL;
+            devices[i] = d;
+            __dmb();                        /* the name makes it visible */
+            devices[i].name = dev->name;
+            id = i;
+            break;
+        }
+    }
+    kmutex_unlock(&s_register);
+    return id;
 }
 
 int dev_open(dev_id_t id)

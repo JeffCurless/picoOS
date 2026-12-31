@@ -579,6 +579,7 @@ Include: `src/kernel/vfs.h`
 int vfs_open(const char *path, int mode);
 int vfs_read(int fd, uint8_t *buf, uint32_t n);
 int vfs_write(int fd, const uint8_t *buf, uint32_t n);
+int vfs_ioctl(int fd, uint32_t cmd, void *arg);
 int vfs_close(int fd);
 ```
 
@@ -587,11 +588,13 @@ int vfs_close(int fd);
 | `vfs_open` | A descriptor `>= 0`, or -1 |
 | `vfs_read` | Bytes read; 0 at the end of a file, or when a device has no data; -1 on error |
 | `vfs_write` | Bytes written, which is fewer than `n` if the filesystem fills up; -1 on error, or if nothing could be written |
+| `vfs_ioctl` | What the device returns (0, or negative); -1 if the fd is bad or is a file |
 | `vfs_close` | 0, or -1 if the fd is bad or the data could not be written to flash |
 
 Always check `vfs_write` **and** `vfs_close`.  There is no seek: each descriptor reads or
-writes on from where it stopped, so close and open the file again to start over.  All four
-calls take one lock for the whole system and may sleep.
+writes on from where it stopped, so close and open the file again to start over.  All these
+calls take one lock for the whole system and may sleep.  `vfs_ioctl` releases it before it
+calls the device, so a slow command does not hold up other files.
 
 ### Open Mode Flags (OR-able)
 
@@ -636,8 +639,12 @@ int vfs_reap_orphans(void);   // close fds whose owner process is gone; returns 
 | `/dev/gpio` | GPIO pins | Can be opened, but not read or written |
 | `/dev/display` | ST7789 framebuffer | Write RGB332 pixels, row by row; each open starts again at the top left. No read. Requires `PICOOS_DISPLAY_ENABLE` |
 | `/dev/led` | RGB LED | Write 3 bytes, R G B. Opening and closing it turn the LED off. Requires `PICOOS_LED_ENABLE` |
+| `/dev/network` | WiFi | ioctls only (section 6.5). Requires `PICOOS_WIFI_ENABLE` |
+| `/dev/bluetooth` | Bluetooth | ioctls only (section 6.6). Requires `PICOOS_BT_ENABLE` |
 
-The open mode is ignored for devices.  There is no ioctl through a descriptor: use
+A project can add its own: see [Devices of your own](#devices-of-your-own).
+
+The open mode is ignored for devices.  `vfs_ioctl()` sends a device a command, like
 `dev_ioctl()` (section 6).  All other paths are forwarded to the filesystem layer.
 
 ---
@@ -656,12 +663,39 @@ int  dev_write(dev_id_t id, const uint8_t *buf, uint32_t len);   // as vfs_write
 void dev_close(dev_id_t id);
 ```
 
-`id` is `DEV_CONSOLE`, `DEV_TIMER`, `DEV_FLASH`, `DEV_GPIO`, `DEV_DISPLAY` or `DEV_LED`.
-The last two exist only in builds with that hardware, so test `#ifdef
-PICOOS_DISPLAY_ENABLE` or `PICOOS_LED_ENABLE`.  An unknown command, or a `NULL` argument
+`id` is `DEV_CONSOLE`, `DEV_TIMER`, `DEV_FLASH`, `DEV_GPIO`, `DEV_DISPLAY`, `DEV_LED`,
+`DEV_NETWORK` or `DEV_BLUETOOTH`.  The last four exist only in builds with that hardware, so
+test `#ifdef PICOOS_DISPLAY_ENABLE`, `PICOOS_LED_ENABLE`, `PICOOS_WIFI_ENABLE` or
+`PICOOS_BT_ENABLE`.  An unknown command, or a `NULL` argument
 where one is needed, returns -1.  Only the LED needs `dev_open()` before its ioctls.
-Except for the console, devices have no lock: if two threads use the same one, they must
-take turns with a mutex of their own.
+The console, network and bluetooth devices have their own locks.  If two threads use the
+same one of the others, they must take turns with a mutex of their own.
+
+### Devices of your own
+
+```c
+int dev_register(const device_t *dev);                // a device ID, or -1
+int vfs_mount_dev(const char *path, dev_id_t id);     // 0, or -1
+```
+
+A project can add up to `DEV_MAX_PROJECT` (4) devices.  Fill in a `device_t` with a name
+and the operations the device has; one left `NULL` returns -1 to the caller.  Register it
+from `picoos_project_init()`:
+
+```c
+static int  my_open(void) { return 0; }
+static int  my_read(uint8_t *buf, uint32_t len);
+static const device_t my_dev = { .name = "my", .open = my_open, .read = my_read };
+
+int id = dev_register(&my_dev);
+if (id >= 0) { vfs_mount_dev("/dev/my", (dev_id_t)id); }
+```
+
+- Number your ioctls from `IOCTL_PROJECT_BASE` (0x8000) up.
+- `vfs_read()` and `vfs_write()` hold the lock of the whole VFS while your driver runs, so
+  they must not wait for data.  An ioctl may.
+- A driver is not told which descriptor a call came through.
+- There is no way to remove a device again.
 
 ### 6.1 Timer
 
@@ -1135,7 +1169,8 @@ bt_state_t s = bt_get_state();
 
 // Start a simultaneous Classic inquiry (~6.4 s) + BLE active scan.  Takes up to 8 s
 // longer if Classic devices still have to be asked for their names.
-// Returns 0, or -1 if the radio is off or a scan (of either kind) is running.
+// Returns 0, or -1 if the radio is off, a scan (of either kind) is running or a
+// driver has claimed the radio.
 bt_scan();
 
 // Poll for completion (or sleep-loop as shown in cmd_bt)
@@ -1190,6 +1225,7 @@ for (int i = 0; i < count; i++) {
 bt status     — print current state (off / idle / scanning / error)
 bt scan       — run a combined Classic + BLE scan (7 to 15 s) and print a device table
 bt watch [n]  — continuous scan: print n 1-second windows (default 5), then stop
+bt on | off   — turn Bluetooth on or off (it is on after every start)
 ```
 
 **`bt_scan_result_t`** (from `src/kernel/bluetooth.h`):
@@ -1300,74 +1336,34 @@ if (bt_scan_start(NULL, NULL) == 0) {                   // or bt_scan_start(cb, 
 `bt_scan()` and `bt_copy_scan_results()` only return -1.  `bt_get_scan_results()` is
 deprecated, like its WiFi counterpart.
 
-#### Game controller (requires `PICOOS_GAMEPAD_ENABLE`)
-
-Include: `src/kernel/gamepad.h`
-
-Off by default.  Turn it on with CMake `-DPICOOS_GAMEPAD=ON`, or with
-`set(PICOOS_GAMEPAD ON)` in a parent project before `add_subdirectory()`.  It needs
-Bluetooth, and it adds about 60 KB of flash and 6 KB of SRAM: BTstack's L2CAP,
-Security Manager, GATT client and HID hosts.
-
-The board pairs with one Bluetooth game controller and remembers it in BTstack's flash
-bank.  After that, the controller reconnects whenever it is switched on.
-`bt_init()` calls `gamepad_init()` before it powers on the radio.
-
-| Controller | Link | Notes |
-|------------|------|-------|
-| Xbox Wireless Controller (Series X\|S; One S/X model 1708 and later) | LE, HID over GATT | Current firmware. Fixed button layout |
-| Switch Pro Controller, and most wireless third-party Switch controllers | Classic HID | Switched to full 0x30 reports, sent every 15 ms |
-| Other Bluetooth gamepads | Classic or LE | Decoded from their HID report descriptor |
-| Original Xbox One controller (1537), dongle-only, wired-only | — | Not Bluetooth: cannot work |
+#### Power
 
 ```c
-// Forget the remembered controller and look for one in pairing mode for 30 s.
-// Returns at once: 0, GP_ERR_NOTREADY (radio not up) or GP_ERR_BUSY (a bt scan runs).
-int rc = gamepad_pair(30000);
-gamepad_pair_cancel();
-gamepad_forget();
-
-gamepad_state_t g;
-if (gamepad_get(&g)) {            // false (and all zero) when not connected
-    // g.lx, g.ly, g.rx, g.ry: -1..1; x +1 = right, y +1 = up (away from you)
-    // g.lt, g.rt: 0..1
-    // g.buttons: GP_BTN_* bits
-    // g.age_ms: since the last report; g.streaming: reports come all the time
-}
-
-gamepad_info_t i;
-gamepad_info(&i);                 // link state, paired?, LE?, address, kind, name, counts
+int bt_power(bool on);      // 0, BT_ERR_NOTREADY, or (on) BT_ERR_BUSY
 ```
 
-Buttons are named by **position**, as on an Xbox controller: `GP_BTN_A` is the bottom
-face button, `GP_BTN_B` the right one, `GP_BTN_X` the left and `GP_BTN_Y` the top.  On
-a Nintendo layout the bottom button is labelled B and the right one A.  The rest:
-`LB RB LT RT BACK START HOME LSTICK RSTICK UP DOWN LEFT RIGHT SHARE`.  `LT`/`RT` are
-set when a trigger is past half way.
+`bt_power(false)` stops any scan, takes the radio back from a driver that claimed it,
+closes every connection and turns Bluetooth off.  `bt_power(true)` turns it on again.
+Both return at once.  The state is `BT_STATE_OFF` from `bt_power(false)` until the radio is
+up again.  While it is still going down, `bt_power(true)` returns `BT_ERR_BUSY`: try again.
+That takes about 0.2 s, or up to 3 s while a device is being asked for its name.  WiFi,
+which uses the same chip, goes on.  Shell: `bt off`, `bt on`.
 
-| `gamepad_link_t` | Meaning |
-|------------------|---------|
-| `GP_LINK_OFF` | Bluetooth not up yet |
-| `GP_LINK_UNPAIRED` | No controller remembered |
-| `GP_LINK_WAITING` | Paired; waiting for it to be switched on |
-| `GP_LINK_PAIRING` | Looking for a controller in pairing mode |
-| `GP_LINK_CONNECTING` | Connecting, pairing or re-encrypting |
-| `GP_LINK_CONNECTED` | Reports arriving |
+#### Drivers in a project
 
-**Losing the controller.**  A controller that is switched off or goes out of range is
-noticed within the link supervision timeout.  picoOS sets that to 0.5 s on LE and 1 s
-on Classic; the Bluetooth default is 20 s.  Most controllers send a report only when
-something changes, so a quiet controller is not a lost one.  When `g.streaming` is true
-(Switch controllers), a large `g.age_ms` is a sign of trouble before the link drops.
+picoOS only scans.  A project that connects to Bluetooth devices brings its own driver.
+[project-submodule.md](project-submodule.md#extending-wifi-and-bluetooth) shows how.
 
-**Pairing** takes the first device that looks like a gamepad: a Classic class of device
-"peripheral, gamepad or joystick", or an LE advertisement with the gamepad or joystick
-appearance, or with the HID service and a name containing "Controller" or "Gamepad".
-While pairing, `bt_scan()` and `bt_scan_start()` refuse, and `gamepad_pair()` refuses
-while a scan runs.  Pairing writes the flash bank from the async context.  That works
-because the async context runs on core 0, where `flash_safe_execute()` can pause core 1.
+| Function | Purpose |
+|----------|---------|
+| `void picoos_bt_setup(void)` | Yours to define; picoOS's own does nothing. Called once during boot, after BTstack is initialised and before the radio is powered on. The scheduler does not run yet: do not sleep or take a lock |
+| `int bt_claim(const char *who)` | Keep the inquiry and the LE scan for yourself. 0 (also if you have them already), `BT_ERR_NOTREADY`, `BT_ERR_BUSY` or `BT_ERR_ARG` |
+| `void bt_release(const char *who)` | Give them back |
+| `const char *bt_claimed_by(void)` | Who has them, or NULL |
 
-The `gamepad` shell command: `gamepad [status|pair [s]|cancel|forget|watch [s]]`.
+Call `bt_claim()` and `bt_release()` between `wifi_lwip_begin()` and `wifi_lwip_end()`, or
+from a BTstack callback.  While the radio is claimed, `bt_scan()` and `bt_scan_start()`
+refuse and picoOS ignores scan results.
 
 ---
 
@@ -1738,6 +1734,24 @@ Choose it with `task_create_thread_on()`, or set your own with
 | `IOCTL_DISP_GET_DIMS` | 0x0309 | `DEV_DISPLAY` | `disp_dims_arg_t *` |
 | `IOCTL_LED_SET_RGB` | 0x0400 | `DEV_LED` | `uint32_t *` (0x00RRGGBB) |
 | `IOCTL_LED_OFF` | 0x0401 | `DEV_LED` | ignored |
+| `IOCTL_NET_GET_STATE` | 0x0600 | `DEV_NETWORK` | `uint32_t *` (a `wifi_state_t`) |
+| `IOCTL_NET_GET_MAC` | 0x0601 | `DEV_NETWORK` | `uint8_t[6]` |
+| `IOCTL_NET_GET_IP` | 0x0602 | `DEV_NETWORK` | `char[WIFI_IP_STR_LEN]` |
+| `IOCTL_NET_CONNECT` | 0x0603 | `DEV_NETWORK` | `wifi_connect_arg_t *` (waits up to 30 s) |
+| `IOCTL_NET_DISCONNECT` | 0x0604 | `DEV_NETWORK` | ignored |
+| `IOCTL_NET_SCAN` | 0x0605 | `DEV_NETWORK` | ignored |
+| `IOCTL_NET_SCAN_DONE` | 0x0606 | `DEV_NETWORK` | `uint32_t *` (0/1) |
+| `IOCTL_NET_GET_RESULTS` | 0x0607 | `DEV_NETWORK` | `wifi_results_arg_t *` |
+| `IOCTL_BT_GET_STATE` | 0x0700 | `DEV_BLUETOOTH` | `uint32_t *` (a `bt_state_t`) |
+| `IOCTL_BT_POWER` | 0x0701 | `DEV_BLUETOOTH` | `uint32_t *` (1 = on, 0 = off) |
+| `IOCTL_BT_SCAN` | 0x0702 | `DEV_BLUETOOTH` | ignored |
+| `IOCTL_BT_SCAN_STOP` | 0x0703 | `DEV_BLUETOOTH` | ignored |
+| `IOCTL_BT_SCAN_DONE` | 0x0704 | `DEV_BLUETOOTH` | `uint32_t *` (0/1) |
+| `IOCTL_BT_GET_RESULTS` | 0x0705 | `DEV_BLUETOOTH` | `bt_results_arg_t *` |
+
+`/dev/network` and `/dev/bluetooth` are a second way to call the functions of
+`kernel/wifi.h` and `kernel/bluetooth.h`, with the same error codes.  Continuous scans,
+multicast and the access point have only the functions.
 
 ### Stack Size Constants
 
@@ -1825,7 +1839,7 @@ in `devices[]` in `dev.c`, and a `vfs_mount_dev()` line in `vfs_init()`.
 
 | Function | Purpose |
 |----------|---------|
-| `bt_scan_poll()` | Called by `wifi-poll` every 10 ms to publish windows and restart the inquiry |
-| `gamepad_init()` | Called by `bt_init()` before the radio is powered on (`PICOOS_GAMEPAD_ENABLE`) |
+| `bt_scan_poll()` | Called by `wifi-poll` every 10 ms to publish windows, restart the inquiry and finish `bt_power(false)` |
+| `wifi_dev_open/ioctl()`, `bt_dev_open/ioctl()` | `/dev/network` and `/dev/bluetooth`, called by `dev.c` |
 | `scanbuf_init`, `scanbuf_publish`, `scanbuf_take` | Swap the three lists of a continuous scan. No locking of their own |
 | `dhcpd_init`, `dhcpd_handle` | Turn a DHCP request into a reply. No network code, so the host tests run them |

@@ -206,7 +206,7 @@ Keep a Pico plugged in and a terminal open while you read. An operating system i
 - `$ ./build pico` — a command typed on your computer.
 - **RP2040** means the original Pico and Pico W; **RP2350** means the Pico 2 and Pico 2 W.
 
-This edition describes picoOS v0.8.0.
+This edition describes picoOS v0.10.0.
 
 <a id="ch-1"></a>
 ## Chapter 1 — Getting Started
@@ -261,7 +261,7 @@ From the picoOS directory:
 ./build             # builds all 15 variants
 ```
 
-`build` is a script, not a folder. Never delete it. picoOS treats every compiler warning in its own code as an error, so a build either finishes cleanly or stops at the first variant with a problem and prints `BUILD FAILED`. Each board is compiled in its own `builds/<board>_<variant>/` directory, and the finished images are copied to `kits/`. A file name such as `picoos_D-v0.8.0.uf2` means: pico board, Display Pack build (`_D`), version 0.8.0. `_D2` means Display Pack 2; no suffix means no display. The Plus 2 W's images start with `pico2pwos`.
+`build` is a script, not a folder. Never delete it. picoOS treats every compiler warning in its own code as an error, so a build either finishes cleanly or stops at the first variant with a problem and prints `BUILD FAILED`. Each board is compiled in its own `builds/<board>_<variant>/` directory, and the finished images are copied to `kits/`. A file name such as `picoos_D-v0.10.0.uf2` means: pico board, Display Pack build (`_D`), version 0.8.0. `_D2` means Display Pack 2; no suffix means no display. The Plus 2 W's images start with `pico2pwos`.
 
 <a id="s-1-4"></a>
 ### 1.4 Flash
@@ -284,7 +284,7 @@ The script finds the Pico by its USB ID. You should see a banner like this:
 
 ```
 =======================================================
-picoOS  v0.8.0
+picoOS  v0.10.0
 
   Platform : RP2040, dual ARM Cortex-M0+ (133 MHz max)
   Options  : DISPLAY_PACK
@@ -419,7 +419,7 @@ cmake -B builds/picow_nobt -DPICO_BOARD=picow \
 make -j4 -C builds/picow_nobt
 ```
 
-CMake prints a summary of the options it settled on, and the boot banner's `Options` line shows what the image contains. Check it, because the file name records only the board and the display: this image is called `picowos-v0.8.0.uf2`, the same as the standard Pico W build with Bluetooth.
+CMake prints a summary of the options it settled on, and the boot banner's `Options` line shows what the image contains. Check it, because the file name records only the board and the display: this image is called `picowos-v0.10.0.uf2`, the same as the standard Pico W build with Bluetooth.
 
 <a id="s-2-6"></a>
 ### 2.6 Three words you will meet everywhere
@@ -997,7 +997,7 @@ Both cores call `kmalloc()`. If both walked and split the same free block at the
 - `pico> mem`, then `run producer`, `run consumer`, `run sensor`, and `mem` again. How much did each thread cost?
 - Kill one in the middle (`kill <tid>`), start a different one, and look at "Largest free".
 - Run the host tests with `./build tests`. Read `tests/mem/` to see a fragmentation test that needs no hardware.
-- Run `python3 tools/mem_report.py builds/pico_D/src/picoos_D-v0.8.0.elf.map` and find the heap array.
+- Run `python3 tools/mem_report.py builds/pico_D/src/picoos_D-v0.10.0.elf.map` and find the heap array.
 
 <a id="s-7-10"></a>
 ### 7.10 Think about it
@@ -1403,6 +1403,10 @@ The struct holds **function pointers**. `dev_read(DEV_CONSOLE, buf, n)` looks up
 | `/dev/gpio` | `DEV_GPIO` | set and read GPIO pins |
 | `/dev/display` | `DEV_DISPLAY` | Display Pack screen and buttons (display builds) |
 | `/dev/led` | `DEV_LED` | Display Pack RGB LED (display builds) |
+| `/dev/network` | `DEV_NETWORK` | WiFi: state, connect, scan (WiFi builds) |
+| `/dev/bluetooth` | `DEV_BLUETOOTH` | Bluetooth: state, power, scan (WiFi builds) |
+
+A project built on picoOS adds its own devices with `dev_register()`. The robot project XRP does this for `/dev/gamepad`.
 
 <a id="s-11-2"></a>
 ### 11.2 ioctl: the escape hatch
@@ -1417,7 +1421,7 @@ uint32_t red = 0x00FF0000;
 dev_ioctl(DEV_LED, IOCTL_LED_SET_RGB, &red);
 ```
 
-The command numbers are grouped by device: `0x01xx` timer, `0x02xx` GPIO, `0x03xx` display, `0x04xx` LED, `0x05xx` flash. The argument type depends on the command, so the compiler cannot check it. ioctl is flexible and easy to misuse, which is why it has a bad reputation and why every OS still has it.
+The command numbers are grouped by device: `0x01xx` timer, `0x02xx` GPIO, `0x03xx` display, `0x04xx` LED, `0x05xx` flash, `0x06xx` network, `0x07xx` Bluetooth, and `0x8000` up for devices a project adds. The argument type depends on the command, so the compiler cannot check it. ioctl is flexible and easy to misuse, which is why it has a bad reputation and why every OS still has it.
 
 <a id="s-11-3"></a>
 ### 11.3 The VFS: one name space
@@ -1427,7 +1431,7 @@ The command numbers are grouped by device: `0x01xx` timer, `0x02xx` GPIO, `0x03x
 - a path in the mount table (`/dev/...`) goes to the device layer;
 - anything else goes to the flash filesystem (Chapter 12).
 
-It returns a small integer, the **file descriptor**, which indexes a table of up to 16 open files. Each entry remembers whether it is a device or a file, which one, and which process opened it, so the files of a process that dies can be closed for it. The read position and the open mode are kept by the layer below. Later calls such as `vfs_read(fd, …)` look up the entry and route the call. Modes combine as flags: `VFS_O_RDONLY`, `VFS_O_WRONLY`, `VFS_O_CREAT`, `VFS_O_TRUNC`, `VFS_O_APPEND`.
+It returns a small integer, the **file descriptor**, which indexes a table of up to 16 open files. Each entry remembers whether it is a device or a file, which one, and which process opened it, so the files of a process that dies can be closed for it. The read position and the open mode are kept by the layer below. Later calls such as `vfs_read(fd, …)` look up the entry and route the call. They hold one lock for the whole VFS while the device or the filesystem works, so a read must never wait for data. `vfs_ioctl(fd, …)` lets go of the lock first, because joining a WiFi network can take 30 seconds. That is why `/dev/network` has ioctls but nothing to read. Modes combine as flags: `VFS_O_RDONLY`, `VFS_O_WRONLY`, `VFS_O_CREAT`, `VFS_O_TRUNC`, `VFS_O_APPEND`.
 
 The table of open files is shared by every thread on both cores, so it is protected by a mutex, `vfs_lock`. A mutex and not a spinlock: opening a file may read flash, which is too slow to do with interrupts off.
 
@@ -2041,7 +2045,7 @@ Numbers are section numbers: 7.5 is Chapter 7, section 5. A bare number such as 
 - back-pressure — [9.1](#s-9-1)
 - banner, boot — [1.5](#s-1-5), [1.6](#s-1-6), [1.7](#s-1-7), [2.5](#s-2-5), [3.2](#s-3-2), [3.5](#s-3-5)
 - BLOCKED state — [4.5](#s-4-5), [8.5](#s-8-5), [8.9](#s-8-9), [9.1](#s-9-1), [9.2](#s-9-2)
-- Bluetooth — [P](#ch-p), [1.1](#s-1-1), [2.2](#s-2-2), [2.5](#s-2-5), [6.2](#s-6-2), [12.2](#s-12-2), [13.2](#s-13-2), [15](#ch-15), [15.1](#s-15-1), [15.8](#s-15-8)
+- Bluetooth — [P](#ch-p), [1.1](#s-1-1), [2.2](#s-2-2), [2.5](#s-2-5), [6.2](#s-6-2), [11.1](#s-11-1), [11.2](#s-11-2), [12.2](#s-12-2), [13.2](#s-13-2), [15](#ch-15), [15.1](#s-15-1), [15.8](#s-15-8)
 - boot sequence — [3](#ch-3), [3.1](#s-3-1), [3.2](#s-3-2), [3.4](#s-3-4)
 - BOOTSEL — [1.4](#s-1-4), [13.3](#s-13-3)
 - boundary-tag allocator — [7.5](#s-7-5)

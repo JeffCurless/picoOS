@@ -22,6 +22,7 @@
 #else
 #define WIFI_AP_HELP  ""
 #endif
+#include "kernel/dev.h"
 #include "kernel/scanbuf.h"
 #include "kernel/sync.h"
 #include "kernel/task.h"
@@ -55,6 +56,7 @@ static volatile bool          g_scanning   = false;             /* one-shot scan
 static wifi_scan_result_t     g_scan[WIFI_MAX_SCAN_RESULTS];
 static volatile int           g_scan_count = 0;
 static volatile bool          g_scan_done  = false;
+static bool                   g_chip_ok    = false;   /* cyw43_arch_init() worked */
 
 /* ---- continuous scanning state ------------------------------------------- *
  * Three lists rotate through the fill / ready / held roles tracked by g_sb
@@ -1023,6 +1025,46 @@ static const shell_cmd_t wifi_cmd = {
     cmd_wifi
 };
 
+/* ---- /dev/network --------------------------------------------------------- */
+int wifi_dev_open(void)
+{
+    return g_chip_ok ? 0 : -1;
+}
+
+int wifi_dev_ioctl(uint32_t cmd, void *arg)
+{
+    if (!g_chip_ok) return -1;
+    /* These two take no argument. */
+    if (cmd == IOCTL_NET_DISCONNECT) return wifi_disconnect();
+    if (cmd == IOCTL_NET_SCAN)       return wifi_scan();
+    if (arg == NULL)                 return WIFI_ERR_ARG;
+
+    switch (cmd) {
+    case IOCTL_NET_GET_STATE:
+        *(uint32_t *)arg = (uint32_t)wifi_get_state();
+        return 0;
+    case IOCTL_NET_GET_MAC:
+        return wifi_get_mac(arg);
+    case IOCTL_NET_GET_IP:
+        snprintf(arg, WIFI_IP_STR_LEN, "%s", wifi_get_ip_str());
+        return 0;
+    case IOCTL_NET_CONNECT: {
+        const wifi_connect_arg_t *c = arg;
+        return wifi_connect(c->ssid, c->password);
+    }
+    case IOCTL_NET_SCAN_DONE:
+        *(uint32_t *)arg = (uint32_t)wifi_scan_is_done();
+        return 0;
+    case IOCTL_NET_GET_RESULTS: {
+        wifi_results_arg_t *r = arg;
+        r->count = wifi_copy_scan_results(r->buf, r->max);
+        return r->count < 0 ? r->count : 0;
+    }
+    default:
+        return WIFI_ERR_ARG;
+    }
+}
+
 /* ---- wifi_init ----------------------------------------------------------- */
 void wifi_init(void)
 {
@@ -1040,7 +1082,8 @@ void wifi_init(void)
         return;
     }
     cyw43_arch_enable_sta_mode();
-    g_state = WIFI_STATE_DOWN;
+    g_state   = WIFI_STATE_DOWN;
+    g_chip_ok = true;
 
     /* Create the poll thread in the kernel process at low priority (6).
      * Priority 2 was tried (0.4.9 development) so that busy app threads

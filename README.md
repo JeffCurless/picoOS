@@ -194,7 +194,7 @@ Once running, the USB shell accepts:
 | `display <subcmd>` | Drive the ST7789 display *(registered when `PICOOS_DISPLAY_SHELL=ON`)* |
 | `led <r> <g> <b>` | Set RGB LED color 0–255 per channel *(registered when `PICOOS_LED_SHELL=ON`)* |
 | `wifi [status\|scan\|connect\|disconnect]` | WiFi management *(registered when built for pico_w / pico2_w)* |
-| `bt [status\|scan]` | Bluetooth scan — lists nearby Classic and BLE devices with device type *(registered when built for pico_w / pico2_w)* |
+| `bt [status\|scan\|watch\|on\|off]` | Bluetooth scan — lists nearby Classic and BLE devices with device type *(registered when built for pico_w / pico2_w)* |
 
 ---
 

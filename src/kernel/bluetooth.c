@@ -16,7 +16,7 @@
 
 #include "kernel/arch.h"
 #include "kernel/bluetooth.h"
-#include "kernel/gamepad.h"
+#include "kernel/dev.h"
 #include "kernel/wifi.h"       /* wifi_lwip_begin/end */
 #include "kernel/scanbuf.h"
 #include "kernel/sync.h"
@@ -45,6 +45,7 @@ static bt_scan_result_t     g_scan[BT_MAX_SCAN_RESULTS];
 static volatile int         g_scan_count   = 0;
 static volatile bool        g_scan_done    = false;
 static volatile bool        g_classic_done = false;  /* inquiry over, names may be missing */
+static const char * volatile g_claim       = NULL;   /* bt_claim(): who has the radio */
 static uint64_t             g_classic_done_us;
 
 static btstack_packet_callback_registration_t hci_event_cb_reg;
@@ -112,6 +113,17 @@ static uint8_t       g_name_next;
 
 static bool     g_name_busy;
 static uint64_t g_name_busy_us;
+static bool     g_name_sent;     /* the radio owes us an answer, even to a
+                                  * request of an earlier scan */
+
+/* bt_power(false) does not cut the power at once.  BTstack forgets neither an
+ * inquiry nor a name request when it powers off, so one still under way then
+ * would make it refuse every later one.  bt_scan_poll() cancels the inquiry,
+ * waits for the name, and then powers off. */
+#define BT_OFF_MIN_US           (100u * 1000u)
+
+static volatile bool g_going_off;
+static uint64_t      g_off_us;          /* when bt_power(false) was called */
 
 static bt_name_ent_t *name_find(const uint8_t addr[BT_ADDR_LEN])
 {
@@ -159,6 +171,7 @@ static bool name_request(const uint8_t raddr[BT_ADDR_LEN], uint8_t psrm,
     reverse_bd_addr(raddr, addr);
     if (gap_remote_name_request(addr, psrm, clock_offset) != 0) return false;
     g_name_busy    = true;
+    g_name_sent    = true;
     g_name_busy_us = time_us_64();
     return true;
 }
@@ -421,20 +434,18 @@ static void packet_handler(uint8_t pkt_type, uint16_t channel,
      * bt_scan() and bt_scan_start() refuse instead of being dropped. */
     if (event == BTSTACK_EVENT_STATE) {
         if (btstack_event_state_get_state(packet) == HCI_STATE_WORKING &&
-            g_state == BT_STATE_OFF) {
+            g_state == BT_STATE_OFF && !g_going_off) {
             g_state = BT_STATE_IDLE;
         }
         return;
     }
 
-#ifdef PICOOS_GAMEPAD_ENABLE
-    /* gamepad.c is looking for a controller (bt_scan refuses meanwhile):
+    /* A project's driver has claimed the radio (bt_scan refuses meanwhile):
      * these results are its, and asking each device for its name would
      * keep the radio busy paging. */
-    if (gamepad_busy() &&
+    if (g_claim != NULL &&
         (event == GAP_EVENT_INQUIRY_RESULT || event == GAP_EVENT_ADVERTISING_REPORT))
         return;
-#endif
 
     bt_scan_result_t *items = tgt_items();
 
@@ -520,6 +531,7 @@ static void packet_handler(uint8_t pkt_type, uint16_t channel,
             ? (const uint8_t *)hci_event_remote_name_request_complete_get_remote_name(packet)
             : NULL;
         g_name_busy = false;
+        g_name_sent = false;
 
         /* Record the answer even if the device has rotated out of the
          * fill list.  A failure is cached as an empty name, so a device
@@ -620,15 +632,49 @@ static void packet_handler(uint8_t pkt_type, uint16_t channel,
 /* ---- public API ---------------------------------------------------------- */
 bt_state_t bt_get_state(void) { return g_state; }
 
-/* A game controller is being paired: the radio's inquiry and LE scan are
- * gamepad.c's until it is done. */
-static bool bt_gamepad_busy(void)
+int bt_claim(const char *who)
 {
-#ifdef PICOOS_GAMEPAD_ENABLE
-    return gamepad_busy();
-#else
-    return false;
-#endif
+    if (who == NULL) return BT_ERR_ARG;
+    if (g_state == BT_STATE_OFF || g_state == BT_STATE_ERROR) return BT_ERR_NOTREADY;
+    const char *now = g_claim;
+    if (now != NULL) return strcmp(now, who) == 0 ? 0 : BT_ERR_BUSY;
+    if (g_state == BT_STATE_SCANNING) return BT_ERR_BUSY;
+    g_claim = who;
+    return 0;
+}
+
+void bt_release(const char *who)
+{
+    const char *now = g_claim;
+    if (now != NULL && who != NULL && strcmp(now, who) == 0) g_claim = NULL;
+}
+
+const char *bt_claimed_by(void) { return g_claim; }
+
+int bt_power(bool on)
+{
+    if (g_state == BT_STATE_ERROR) return BT_ERR_NOTREADY;
+
+    if (on) {
+        wifi_lwip_begin();
+        int rc = BT_ERR_BUSY;           /* still going down: ask again */
+        if (!g_going_off && hci_get_state() != HCI_STATE_HALTING) {
+            rc = hci_power_control(HCI_POWER_ON) == 0 ? 0 : BT_ERR_NOTREADY;
+        }
+        wifi_lwip_end();
+        return rc;
+    }
+
+    bt_scan_stop();
+    wifi_lwip_begin();
+    g_state = BT_STATE_OFF;     /* nobody starts a scan from here on */
+    g_claim = NULL;
+    if (!g_going_off) {
+        g_off_us    = time_us_64();
+        g_going_off = true;     /* bt_scan_poll() does the rest */
+    }
+    wifi_lwip_end();
+    return 0;
 }
 
 int bt_scan(void)
@@ -636,7 +682,7 @@ int bt_scan(void)
     /* Check, reset and start in one locked section so the buffer is never
      * reset under a scan that is still delivering results. */
     wifi_lwip_begin();
-    if (g_state == BT_STATE_OFF || g_state == BT_STATE_SCANNING || bt_gamepad_busy()) {
+    if (g_state == BT_STATE_OFF || g_state == BT_STATE_SCANNING || g_claim != NULL) {
         wifi_lwip_end();
         return -1;
     }
@@ -748,7 +794,7 @@ int bt_scan_start(bt_scan_cb_t cb, void *ctx)
         kmutex_unlock(&g_cont_lock);
         return BT_ERR_NOTREADY;
     }
-    if (g_state == BT_STATE_SCANNING || bt_gamepad_busy()) {  /* one-shot bt_scan() or pairing */
+    if (g_state == BT_STATE_SCANNING || g_claim != NULL) {  /* one-shot bt_scan() or a driver */
         wifi_lwip_end();
         kmutex_unlock(&g_cont_lock);
         return BT_ERR_BUSY;
@@ -803,9 +849,10 @@ void bt_scan_stop(void)
         cont_stop_locked();
     } else {
         /* One-shot: stop the BLE scan bt_scan() leaves running, and cut the
-         * inquiry short if it is still going. */
+         * inquiry short if it is still going.  A claimed radio's LE scan
+         * is not ours to stop. */
         wifi_lwip_begin();
-        gap_stop_scan();
+        if (g_claim == NULL) gap_stop_scan();
         if (g_state == BT_STATE_SCANNING) {
             gap_inquiry_stop();
             g_scan_done = true;
@@ -841,8 +888,33 @@ int bt_scan_wait(const bt_scan_list_t **list)
     }
 }
 
+/* Finish what bt_power(false) began. */
+static void off_poll(void)
+{
+    wifi_lwip_begin();
+    /* Each time, not once: BTstack cannot cancel an inquiry whose start the
+     * radio has not confirmed yet.  The LE scan too, or BTstack would turn it
+     * on again at the next power on. */
+    gap_stop_scan();
+    gap_inquiry_stop();
+    uint64_t waited = time_us_64() - g_off_us;
+    if (waited >= BT_OFF_MIN_US &&
+        (!g_name_sent || waited >= BT_NAME_REQ_TIMEOUT_US)) {
+        g_inq_active = false;
+        g_name_busy  = false;
+        g_name_sent  = false;
+        hci_power_control(HCI_POWER_OFF);
+        g_going_off  = false;
+    }
+    wifi_lwip_end();
+}
+
 void bt_scan_poll(void)
 {
+    if (g_going_off) {
+        off_poll();
+        return;
+    }
     if (!g_cont) {
         if (g_state == BT_STATE_SCANNING) {
             wifi_lwip_begin();
@@ -959,6 +1031,33 @@ static void print_fields(const bt_scan_result_t *r)
     shell_print("\r\n");
 }
 
+/* Says so and returns true if a driver has claimed the radio. */
+static bool in_use(void)
+{
+    const char *who = bt_claimed_by();
+    if (who == NULL) return false;
+    shell_print("Bluetooth is in use by %s: try again when it is done\r\n", who);
+    return true;
+}
+
+/* `bt on`: wait until the radio is up.  About a second, or a few right after
+ * `bt off`. */
+static int cmd_bt_on(void)
+{
+    int rc = BT_ERR_BUSY;
+    for (int t = 0; t < 150; t++) {
+        if (rc == BT_ERR_BUSY) rc = bt_power(true);
+        if (rc != 0 && rc != BT_ERR_BUSY) break;
+        if (g_state != BT_STATE_OFF) {
+            shell_print("Bluetooth on\r\n");
+            return 0;
+        }
+        sys_sleep(100);
+    }
+    shell_print("Bluetooth did not start\r\n");
+    return -1;
+}
+
 static int cmd_bt(int argc, char **argv)
 {
     const char *sub = (argc >= 2) ? argv[1] : "status";
@@ -966,7 +1065,16 @@ static int cmd_bt(int argc, char **argv)
     if (strcmp(sub, "status") == 0) {
         shell_print("Bluetooth state: %s%s\r\n", state_str(g_state),
                     g_cont ? " (continuous scan on)" : "");
+        const char *who = bt_claimed_by();
+        if (who != NULL) shell_print("In use by: %s\r\n", who);
         return 0;
+    }
+
+    if (strcmp(sub, "on") == 0) return cmd_bt_on();
+    if (strcmp(sub, "off") == 0) {
+        int rc = bt_power(false);
+        shell_print(rc == 0 ? "Bluetooth off\r\n" : "Bluetooth not ready\r\n");
+        return rc;
     }
 
     if (strcmp(sub, "scan") == 0) {
@@ -975,11 +1083,7 @@ static int cmd_bt(int argc, char **argv)
             shell_print("Bluetooth not ready\r\n");
             return -1;
         }
-        if (bt_gamepad_busy()) {
-            shell_print("A game controller is being paired: try again when it is done\r\n"
-                        "(gamepad cancel stops looking)\r\n");
-            return -1;
-        }
+        if (in_use()) return -1;
         shell_print("Scanning (7 to 15 s)...\r\n");
         if (bt_scan() != 0) {
             shell_print("Scan failed\r\n");
@@ -1023,11 +1127,7 @@ static int cmd_bt(int argc, char **argv)
     if (strcmp(sub, "watch") == 0) {
         int windows = (argc >= 3) ? atoi(argv[2]) : 5;
         if (windows < 1) windows = 1;
-        if (bt_gamepad_busy()) {
-            shell_print("A game controller is being paired: try again when it is done\r\n"
-                        "(gamepad cancel stops looking)\r\n");
-            return -1;
-        }
+        if (in_use()) return -1;
         int rc = bt_scan_start(NULL, NULL);
         if (rc == BT_ERR_BUSY) {
             shell_print("A scan is already running\r\n");
@@ -1056,17 +1156,53 @@ static int cmd_bt(int argc, char **argv)
         return 0;
     }
 
-    shell_print("Usage: bt [status|scan [-v]|watch [n]]\r\n");
+    shell_print("Usage: bt [status|scan [-v]|watch [n]|on|off]\r\n");
     return -1;
 }
 
 static const shell_cmd_t bt_cmd = {
     "bt",
-    "bt [status|scan [-v]|watch [n]]",
+    "bt [status|scan [-v]|watch [n]|on|off]",
     cmd_bt
 };
 
+/* ---- /dev/bluetooth ------------------------------------------------------- */
+int bt_dev_open(void)
+{
+    return g_state == BT_STATE_ERROR ? BT_ERR_NOTREADY : 0;
+}
+
+int bt_dev_ioctl(uint32_t cmd, void *arg)
+{
+    /* These two take no argument. */
+    if (cmd == IOCTL_BT_SCAN)      return bt_scan();
+    if (cmd == IOCTL_BT_SCAN_STOP) { bt_scan_stop(); return 0; }
+    if (arg == NULL)               return BT_ERR_ARG;
+
+    switch (cmd) {
+    case IOCTL_BT_GET_STATE:
+        *(uint32_t *)arg = (uint32_t)bt_get_state();
+        return 0;
+    case IOCTL_BT_POWER:
+        return bt_power(*(const uint32_t *)arg != 0u);
+    case IOCTL_BT_SCAN_DONE:
+        *(uint32_t *)arg = (uint32_t)bt_scan_is_done();
+        return 0;
+    case IOCTL_BT_GET_RESULTS: {
+        bt_results_arg_t *r = arg;
+        r->count = bt_copy_scan_results(r->buf, r->max);
+        return r->count < 0 ? BT_ERR_ARG : 0;
+    }
+    default:
+        return BT_ERR_ARG;
+    }
+}
+
 /* ---- bt_init ------------------------------------------------------------- */
+__attribute__((weak)) void picoos_bt_setup(void)
+{
+}
+
 void bt_init(void)
 {
     static bool initialized = false;
@@ -1089,11 +1225,9 @@ void bt_init(void)
     hci_event_cb_reg.callback = packet_handler;
     hci_add_event_handler(&hci_event_cb_reg);
 
-#ifdef PICOOS_GAMEPAD_ENABLE
-    /* L2CAP, the Security Manager and the HID hosts must be set up before
-     * the radio is powered on. */
-    gamepad_init();
-#endif
+    /* A project's own driver: what it sets up (L2CAP, the Security Manager,
+     * profiles) must be there before the radio is powered on. */
+    picoos_bt_setup();
 
     /* Power on the BT radio asynchronously.  The HCI init sequence runs in
      * the async context; packet_handler moves g_state from OFF to IDLE when
@@ -1107,11 +1241,7 @@ void bt_init(void)
     hci_power_control(HCI_POWER_ON);
 
     shell_register_cmd(&bt_cmd);
-#ifdef PICOOS_GAMEPAD_ENABLE
-    printf("[bt] BTstack initialized (scan + gamepad)\r\n");
-#else
-    printf("[bt] BTstack initialized (scan mode)\r\n");
-#endif
+    printf("[bt] BTstack initialized\r\n");
 }
 
 #endif /* PICOOS_BT_ENABLE */

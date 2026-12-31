@@ -38,8 +38,8 @@
  *   run hwtest kill-new        self-checking: a kill of a thread being created (#55)
  *   run hwtest exit            self-checking: both exits, and a new thread's TID (#30, #56)
  *   run hwtest gpio            self-checking: what /dev/gpio allows and refuses (#16, #32)
- *   run hwtest api             self-checking: every syscall, the timer/flash ioctls and
- *                              kmalloc, each with what it must accept and refuse
+ *   run hwtest api             self-checking: every syscall, the device ioctls,
+ *                              dev_register() and kmalloc, each with what it must accept and refuse
  *   run hwtest wake            self-checking: a woken thread preempts lower ones at once (#41)
  *   run hwtest current         self-checking: CURRENT_TCB while changing core (#42)
  *   run hwtest flash-wake      self-checking: core 1 runs again before a woken thread (#43)
@@ -64,6 +64,12 @@
 #include "../kernel/vfs.h"
 #include "../kernel/fs.h"
 #include "../shell/shell.h"
+#ifdef PICOOS_WIFI_ENABLE
+#include "../kernel/wifi.h"
+#endif
+#ifdef PICOOS_BT_ENABLE
+#include "../kernel/bluetooth.h"
+#endif
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -969,6 +975,123 @@ static void api_devices(void)
           dev_open(DEV_COUNT) < 0, "a device ID that does not exist is refused");
 }
 
+/* A project's own device: read gives a count, ioctl adds its argument to it. */
+static uint32_t s_own_count;
+static int own_open(void) { return 0; }
+static int own_read(uint8_t *buf, uint32_t len)
+{
+    if (len < sizeof(s_own_count)) { return -1; }
+    memcpy(buf, &s_own_count, sizeof(s_own_count));
+    return (int)sizeof(s_own_count);
+}
+static int own_ioctl(uint32_t cmd, void *arg)
+{
+    if (cmd != IOCTL_PROJECT_BASE || arg == NULL) { return -1; }
+    s_own_count += *(const uint32_t *)arg;
+    return 0;
+}
+
+static void api_own_device(void)
+{
+    static const device_t own = {
+        .name = "hwt", .open = own_open, .read = own_read, .ioctl = own_ioctl,
+    };
+    static int s_id = -1;       /* there is no unregister: once per boot */
+    if (s_id < 0) {
+        s_id = dev_register(&own);
+        check(s_id >= (int)DEV_PROJECT && s_id < (int)DEV_COUNT, "dev_register gives an ID");
+        check(s_id >= 0 && vfs_mount_dev("/dev/hwt", (dev_id_t)s_id) == 0, "it gets a path");
+    }
+    static const device_t unnamed = { .open = own_open };
+    check(dev_register(NULL) == -1 && dev_register(&unnamed) == -1,
+          "dev_register refuses NULL and a device without a name");
+
+    int      fd = vfs_open("/dev/hwt", VFS_O_RDWR);
+    uint32_t add = 5u, before = s_own_count, got = 0u;
+    check(fd >= 0, "it opens by path");
+    check(vfs_ioctl(fd, IOCTL_PROJECT_BASE, &add) == 0 &&
+          vfs_read(fd, (uint8_t *)&got, sizeof(got)) == (int)sizeof(got) &&
+          got == before + 5u, "vfs_ioctl and vfs_read reach its driver");
+    check(vfs_write(fd, (const uint8_t *)&got, sizeof(got)) == -1, "an operation it lacks gives -1");
+    check(vfs_close(fd) == 0 && vfs_ioctl(fd, IOCTL_PROJECT_BASE, &add) == -1,
+          "vfs_ioctl refuses a closed fd");
+}
+
+#ifdef PICOOS_WIFI_ENABLE
+static void api_network(void)
+{
+    int fd = vfs_open("/dev/network", VFS_O_RDWR);
+    check(fd >= 0, "/dev/network opens");
+    uint32_t v = 99u;
+    uint8_t  mac[6] = { 0 }, mac2[6] = { 0 };
+    char     ip[WIFI_IP_STR_LEN] = "";
+    check(vfs_ioctl(fd, IOCTL_NET_GET_STATE, &v) == 0 && v <= (uint32_t)WIFI_STATE_ERROR,
+          "network state reads");
+    check(vfs_ioctl(fd, IOCTL_NET_GET_MAC, mac) == 0 && wifi_get_mac(mac2) == 0 &&
+          memcmp(mac, mac2, 6u) == 0 && (mac[3] | mac[4] | mac[5]) != 0u, "so does the MAC address");
+    check(vfs_ioctl(fd, IOCTL_NET_GET_IP, ip) == 0 && strchr(ip, '.') != NULL, "and the IP address");
+    wifi_connect_arg_t none = { .ssid = NULL, .password = NULL };
+    check(vfs_ioctl(fd, IOCTL_NET_CONNECT, &none) == WIFI_ERR_ARG, "connect refuses no name");
+    check(vfs_ioctl(fd, IOCTL_NET_GET_STATE, NULL) < 0 && vfs_ioctl(fd, 0xFFFFu, &v) < 0,
+          "NULL and an unknown command are refused");
+
+    check(vfs_ioctl(fd, IOCTL_NET_SCAN, NULL) == 0, "a network scan starts");
+    v = 0u;
+    for (int i = 0; i < 100 && v == 0u; i++) {
+        sys_sleep(100u);
+        (void)vfs_ioctl(fd, IOCTL_NET_SCAN_DONE, &v);
+    }
+    wifi_scan_result_t   one;
+    wifi_results_arg_t   r = { .buf = &one, .max = 1, .count = -1 };
+    check(v == 1u && vfs_ioctl(fd, IOCTL_NET_GET_RESULTS, &r) == 0 &&
+          r.count >= 0 && r.count <= 1, "and finishes, with results to copy");
+    vfs_close(fd);
+}
+#endif
+
+#ifdef PICOOS_BT_ENABLE
+/* Wait up to 15 s for Bluetooth to be up. */
+static bool bt_comes_up(int fd)
+{
+    uint32_t on = 1u, v = 0u;
+    int      rc = BT_ERR_BUSY;
+    for (int i = 0; i < 150; i++) {
+        if (rc == BT_ERR_BUSY) { rc = vfs_ioctl(fd, IOCTL_BT_POWER, &on); }
+        (void)vfs_ioctl(fd, IOCTL_BT_GET_STATE, &v);
+        if (v == (uint32_t)BT_STATE_IDLE) { return true; }
+        sys_sleep(100u);
+    }
+    return false;
+}
+
+static void api_bluetooth(void)
+{
+    int fd = vfs_open("/dev/bluetooth", VFS_O_RDWR);
+    check(fd >= 0, "/dev/bluetooth opens");
+    uint32_t v = 99u, off = 0u;
+    check(vfs_ioctl(fd, IOCTL_BT_GET_STATE, NULL) < 0 && vfs_ioctl(fd, 0xFFFFu, &v) < 0,
+          "NULL and an unknown command are refused");
+    check(bt_comes_up(fd), "Bluetooth is up");
+
+    wifi_lwip_begin();
+    int rc = bt_claim("hwtest");
+    wifi_lwip_end();
+    check(rc == 0 && vfs_ioctl(fd, IOCTL_BT_SCAN, NULL) < 0, "a claimed radio refuses a scan");
+    wifi_lwip_begin();
+    bt_release("hwtest");
+    wifi_lwip_end();
+
+    check(vfs_ioctl(fd, IOCTL_BT_SCAN, NULL) == 0, "a released one scans");
+    check(vfs_ioctl(fd, IOCTL_BT_POWER, &off) == 0 &&
+          vfs_ioctl(fd, IOCTL_BT_GET_STATE, &v) == 0 && v == (uint32_t)BT_STATE_OFF &&
+          vfs_ioctl(fd, IOCTL_BT_SCAN, NULL) < 0, "power off ends the scan and refuses another");
+    check(bt_comes_up(fd), "power on brings it back");
+    check(vfs_ioctl(fd, IOCTL_BT_SCAN, NULL) == 0 &&
+          vfs_ioctl(fd, IOCTL_BT_SCAN_STOP, NULL) == 0, "and it scans again");
+    vfs_close(fd);
+}
+#endif
+
 static void api_files(void)
 {
     uint8_t buf[32];
@@ -1099,6 +1222,13 @@ static void mode_api(void)
     api_identity();
     api_time();
     api_devices();
+    api_own_device();
+#ifdef PICOOS_WIFI_ENABLE
+    api_network();
+#endif
+#ifdef PICOOS_BT_ENABLE
+    api_bluetooth();
+#endif
     api_files();
     api_ipc();
     api_threads();

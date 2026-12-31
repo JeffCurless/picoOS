@@ -254,9 +254,9 @@ static void test_mount_table_exhaustion(void)
     BEGIN_TEST(mount_table_exhaustion);
     vfs_reset();   /* 4 slots already used by vfs_init's standard mounts */
 
-    /* VFS_MAX_DEV_MOUNTS is 8; 4 are already taken.  Mount 4 more. */
+    /* VFS_MAX_DEV_MOUNTS is 12; 4 are already taken.  Mount 8 more. */
     bool extra_ok = true;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 8; i++) {
         char path[32];
         snprintf(path, sizeof(path), "/dev/extra%d", i);
         int rc = vfs_mount_dev(path, DEV_CONSOLE);
@@ -267,6 +267,48 @@ static void test_mount_table_exhaustion(void)
     /* One more must fail. */
     int overflow = vfs_mount_dev("/dev/toomany", DEV_CONSOLE);
     CHECK(overflow < 0, "mounting beyond VFS_MAX_DEV_MOUNTS must return -1");
+
+    END_TEST();
+}
+
+/* -------------------------------------------------------------------------
+ * vfs_ioctl
+ * ------------------------------------------------------------------------- */
+static void test_ioctl_goes_to_the_device(void)
+{
+    BEGIN_TEST(ioctl_goes_to_the_device);
+    vfs_reset();
+
+    int fd = vfs_open("/dev/timer", VFS_O_RDONLY);
+    mock_ioctl_result = -7;
+    uint32_t arg = 0u;
+    CHECK(vfs_ioctl(fd, 0x1234u, &arg) == -7, "the driver's own result must come back");
+    CHECK(mock_last_ioctl_dev == DEV_TIMER && mock_last_ioctl_cmd == 0x1234u,
+          "the driver must get the device and the command");
+    vfs_close(fd);
+    mock_last_ioctl_cmd = 0u;
+    CHECK(vfs_ioctl(fd, 0x1234u, &arg) == -1, "a closed fd must give -1");
+    CHECK(vfs_ioctl(-1, 0x1234u, &arg) == -1 &&
+          vfs_ioctl((int)VFS_MAX_OPEN, 0x1234u, &arg) == -1, "so must a bad one");
+
+    int file = vfs_open("/a.txt", VFS_O_CREAT | VFS_O_WRONLY);
+    CHECK(vfs_ioctl(file, 0x1234u, &arg) == -1, "so must a file");
+    CHECK(mock_last_ioctl_cmd == 0u, "and no driver must be called");
+    vfs_close(file);
+
+    END_TEST();
+}
+
+static void test_ioctl_does_not_hold_the_vfs(void)
+{
+    BEGIN_TEST(ioctl_does_not_hold_the_vfs);
+    vfs_reset();
+
+    int fd = vfs_open("/dev/console", VFS_O_RDWR);
+    mock_ioctl_uses_vfs = true;
+    CHECK(vfs_ioctl(fd, 1u, NULL) == 0, "ioctl must return");
+    CHECK(mock_ioctl_vfs_ok, "the VFS must be usable while a driver runs an ioctl");
+    vfs_close(fd);
 
     END_TEST();
 }
@@ -426,6 +468,8 @@ int main(void)
     test_dev_close_routes_to_device_layer();
     test_file_close_routes_to_fs_layer();
     test_mount_table_exhaustion();
+    test_ioctl_goes_to_the_device();
+    test_ioctl_does_not_hold_the_vfs();
     test_live_owner_fds_are_kept();
     test_dead_owner_fds_are_reaped();
     test_reused_pid_fds_are_reaped();

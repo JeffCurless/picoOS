@@ -160,7 +160,7 @@ const app_entry_t app_table[] = {
     { "consumer",  demo_consumer, 4u,   1024u },   /* [576]  */
     { "sensor",    demo_sensor,   5u,   1024u },   /* [568]  */
     { "pi",        pi_estimate,   3u,   1024u },   /* [608]  */
-    { "hwtest",    hwtest,        4u,   1024u },   /* [656]  */
+    { "hwtest",    hwtest,        4u,   1792u },   /* [1232], v0.10.0 */
 #ifdef PICOOS_WIFI_ENABLE
     { "scantest",  scantest,      4u,   1792u },   /* [1264] */
 #endif

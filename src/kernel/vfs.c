@@ -27,7 +27,7 @@
  * Populated by vfs_mount_dev().  The VFS checks this table first when
  * opening a path; paths not found here are forwarded to the filesystem.
  * ------------------------------------------------------------------------- */
-#define VFS_MAX_DEV_MOUNTS 8u
+#define VFS_MAX_DEV_MOUNTS 12u   /* picoOS uses up to 8 */
 
 typedef struct {
     bool     used;
@@ -46,6 +46,23 @@ static vfs_fd_t fd_table[VFS_MAX_OPEN];
 static kmutex_t vfs_lock;
 
 /* -------------------------------------------------------------------------
+ * Internal: add a device path.  The caller holds vfs_lock, or is vfs_init().
+ * ------------------------------------------------------------------------- */
+static int mount_dev(const char *path, dev_id_t id)
+{
+    for (uint32_t i = 0u; i < VFS_MAX_DEV_MOUNTS; i++) {
+        if (!dev_mounts[i].used) {
+            dev_mounts[i].used = true;
+            dev_mounts[i].id   = id;
+            strncpy(dev_mounts[i].path, path, VFS_PATH_MAX - 1u);
+            dev_mounts[i].path[VFS_PATH_MAX - 1u] = '\0';
+            return 0;
+        }
+    }
+    return -1;   /* mount table full */
+}
+
+/* -------------------------------------------------------------------------
  * vfs_init
  * ------------------------------------------------------------------------- */
 void vfs_init(void)
@@ -62,16 +79,22 @@ void vfs_init(void)
         dev_mounts[i].used = false;
     }
 
-    /* Register standard device paths. */
-    vfs_mount_dev("/dev/console", DEV_CONSOLE);
-    vfs_mount_dev("/dev/timer",   DEV_TIMER);
-    vfs_mount_dev("/dev/flash",   DEV_FLASH);
-    vfs_mount_dev("/dev/gpio",    DEV_GPIO);
+    /* Register standard device paths.  No lock: no thread exists yet. */
+    mount_dev("/dev/console", DEV_CONSOLE);
+    mount_dev("/dev/timer",   DEV_TIMER);
+    mount_dev("/dev/flash",   DEV_FLASH);
+    mount_dev("/dev/gpio",    DEV_GPIO);
 #ifdef PICOOS_DISPLAY_ENABLE
-    vfs_mount_dev("/dev/display", DEV_DISPLAY);
+    mount_dev("/dev/display", DEV_DISPLAY);
 #endif
 #ifdef PICOOS_LED_ENABLE
-    vfs_mount_dev("/dev/led", DEV_LED);
+    mount_dev("/dev/led", DEV_LED);
+#endif
+#ifdef PICOOS_WIFI_ENABLE
+    mount_dev("/dev/network", DEV_NETWORK);
+#endif
+#ifdef PICOOS_BT_ENABLE
+    mount_dev("/dev/bluetooth", DEV_BLUETOOTH);
 #endif
 }
 
@@ -83,17 +106,10 @@ int vfs_mount_dev(const char *path, dev_id_t id)
     if (path == NULL) {
         return -1;
     }
-
-    for (uint32_t i = 0u; i < VFS_MAX_DEV_MOUNTS; i++) {
-        if (!dev_mounts[i].used) {
-            dev_mounts[i].used = true;
-            dev_mounts[i].id   = id;
-            strncpy(dev_mounts[i].path, path, VFS_PATH_MAX - 1u);
-            dev_mounts[i].path[VFS_PATH_MAX - 1u] = '\0';
-            return 0;
-        }
-    }
-    return -1;   /* mount table full */
+    kmutex_lock(&vfs_lock);
+    int rc = mount_dev(path, id);
+    kmutex_unlock(&vfs_lock);
+    return rc;
 }
 
 /* -------------------------------------------------------------------------
@@ -294,6 +310,23 @@ int vfs_write(int fd, const uint8_t *buf, uint32_t n)
     int result = fs_write((int)f->fs_file_id, buf, n);
     kmutex_unlock(&vfs_lock);
     return result;
+}
+
+/* -------------------------------------------------------------------------
+ * vfs_ioctl
+ *
+ * Unlike read and write, the driver runs without vfs_lock: joining a WiFi
+ * network can take 30 s, and every open, read and write would wait.
+ * ------------------------------------------------------------------------- */
+int vfs_ioctl(int fd, uint32_t cmd, void *arg)
+{
+    kmutex_lock(&vfs_lock);
+    bool ok = fd >= 0 && fd < (int)VFS_MAX_OPEN && fd_table[fd].used &&
+              fd_table[fd].type == VFS_TYPE_DEV;
+    dev_id_t id = ok ? fd_table[fd].dev_id : DEV_COUNT;
+    kmutex_unlock(&vfs_lock);
+
+    return ok ? dev_ioctl(id, cmd, arg) : -1;
 }
 
 /* -------------------------------------------------------------------------
