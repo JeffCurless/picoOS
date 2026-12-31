@@ -109,7 +109,7 @@ changes, turn off power saving on the laptop and repeat.
 
 | # | Issue | Version | Commit |
 |---|---|---|---|
-| 60 | `bt_scan_stop()` also stopped the LE scan of a game controller that was being paired | 0.10.0 | — |
+| 60 | `bt_scan_stop()` also stopped the LE scan of a game controller that was being paired | 0.10.0 | 929ef42 |
 | 59 | `kmalloc()` of a size within 7 of `SIZE_MAX` (e.g. `0xFFFFFFFF`) wrapped to 0 when rounded up to 8 bytes and returned a zero-byte block instead of NULL. Found by the new negative API tests | 0.8.0 | a95e703 |
 | 38 | Duplicated code: each `_dbg` lock variant in `sync.c` copied its function's wait loop, the queue functions copied the ring copy, and `fs write`/`fs append` each joined their arguments. One copy of each now | 0.7.4 | 47acdb4 |
 | 53 | WiFi console: a line or `fs write` one computer left unfinished was continued by the next, which also got input the first had sent and the shell had not read; `console.py --host` did not notice a reset board until something was typed | 0.7.3 | 265267b |

@@ -551,7 +551,8 @@ def check_version(book_ver: str) -> None:
     if not CMAKE.exists():
         return
     cm = CMAKE.read_text(encoding="utf-8")
-    parts = [re.search(rf"set\(PICOOS_VERSION_{k}\s+(\d+)\)", cm) for k in ("MAJOR", "MINOR", "EDIT")]
+    parts = [re.search(rf"set\(PICOOS_VERSION_{k}\s+(\d+)\)", cm)
+             for k in ("MAJOR", "MINOR", "EDIT")]
     if not all(parts):
         return
     src_ver = "v" + ".".join(m.group(1) for m in parts if m)
