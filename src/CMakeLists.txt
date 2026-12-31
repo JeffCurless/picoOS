@@ -2,8 +2,8 @@
 # Version
 # ---------------------------------------------------------------------------
 set(PICOOS_VERSION_MAJOR 0)
-set(PICOOS_VERSION_MINOR 9)
-set(PICOOS_VERSION_EDIT 1)
+set(PICOOS_VERSION_MINOR 10)
+set(PICOOS_VERSION_EDIT 0)
 
 message(STATUS "picoOS version        : ${PICOOS_VERSION_MAJOR}.${PICOOS_VERSION_MINOR}.${PICOOS_VERSION_EDIT}")
 
@@ -165,7 +165,7 @@ message(STATUS "picoOS WiFi           : ${PICOOS_HAS_WIFI}")
 # Override on the cmake command line:
 #   cmake -B build -DPICOOS_BT_ENABLE=OFF   # disable BT even on CYW43 boards
 # ---------------------------------------------------------------------------
-option(PICOOS_BT_ENABLE "Include Bluetooth scanning support (requires CYW43)" ON)
+option(PICOOS_BT_ENABLE "Include Bluetooth support (requires CYW43)" ON)
 
 if(PICOOS_HAS_WIFI AND PICOOS_BT_ENABLE)
     set(PICOOS_HAS_BT ON)
@@ -179,22 +179,24 @@ endif()
 message(STATUS "picoOS Bluetooth      : ${PICOOS_HAS_BT}")
 
 # ---------------------------------------------------------------------------
-# Game controller (kernel/gamepad.c): pairs with one Bluetooth gamepad
-# (Classic HID or HID over GATT) and decodes its sticks and buttons.  Off by
-# default: it turns on BTstack's connection support (L2CAP, Security Manager,
-# GATT client, HID hosts), which costs about 60 KB of flash and 6 KB of SRAM.
-#   cmake -B builds/x -DPICOOS_GAMEPAD=ON
-# or, in a parent project, set(PICOOS_GAMEPAD ON) before add_subdirectory().
+# BTstack and lwIP settings of a parent project
+#
+# picoOS sizes BTstack for scanning and lwIP for its own few connections.  A
+# project with a driver of its own (docs/project-submodule.md, "Extending WiFi
+# and Bluetooth") sets either of these, before add_subdirectory(), to the
+# absolute path of a header.  btstack_config.h / lwipopts.h include it first,
+# and what it defines replaces the picoOS default.
+#   set(PICOOS_BTSTACK_CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/my_btstack_config.h)
+#   set(PICOOS_LWIP_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/my_lwip_config.h)
 # ---------------------------------------------------------------------------
-option(PICOOS_GAMEPAD "Bluetooth game controller support (requires Bluetooth)" OFF)
-
-if(PICOOS_HAS_BT AND PICOOS_GAMEPAD)
-    set(PICOOS_HAS_GAMEPAD ON)
-else()
-    set(PICOOS_HAS_GAMEPAD OFF)
-endif()
-
-message(STATUS "picoOS gamepad        : ${PICOOS_HAS_GAMEPAD}")
+foreach(_cfg PICOOS_BTSTACK_CONFIG PICOOS_LWIP_CONFIG)
+    if(${_cfg})
+        if(NOT IS_ABSOLUTE "${${_cfg}}" OR NOT EXISTS "${${_cfg}}")
+            message(FATAL_ERROR "${_cfg}: '${${_cfg}}' is not the absolute path of a file")
+        endif()
+        message(STATUS "${_cfg} : ${${_cfg}}")
+    endif()
+endforeach()
 
 # ---------------------------------------------------------------------------
 # The board's own WiFi network: access point, DHCP server and the shell over
@@ -336,10 +338,6 @@ endif()
 
 if(PICOOS_HAS_BT)
     list(APPEND PICOOS_SOURCES kernel/bluetooth.c)
-endif()
-
-if(PICOOS_HAS_GAMEPAD)
-    list(APPEND PICOOS_SOURCES kernel/gamepad.c)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -570,8 +568,12 @@ if(PICOOS_HAS_BT)
     target_compile_definitions(picoos PRIVATE PICOOS_BT_ENABLE=1)
 endif()
 
-if(PICOOS_HAS_GAMEPAD)
-    target_compile_definitions(picoos PRIVATE PICOOS_GAMEPAD_ENABLE=1)
+if(PICOOS_BTSTACK_CONFIG)
+    target_compile_definitions(picoos PRIVATE PICOOS_BTSTACK_CONFIG_FILE="${PICOOS_BTSTACK_CONFIG}")
+endif()
+
+if(PICOOS_LWIP_CONFIG)
+    target_compile_definitions(picoos PRIVATE PICOOS_LWIP_CONFIG_FILE="${PICOOS_LWIP_CONFIG}")
 endif()
 
 if(PICOOS_LOCK_DEBUG)

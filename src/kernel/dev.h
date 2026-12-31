@@ -32,8 +32,17 @@ typedef enum {
 #ifdef PICOOS_LED_ENABLE
     DEV_LED,        /* Pimoroni Pico Display Pack tri-color RGB LED */
 #endif
-    DEV_COUNT       /* sentinel — always last */
+#ifdef PICOOS_WIFI_ENABLE
+    DEV_NETWORK,    /* WiFi, on the CYW43 chip */
+#endif
+#ifdef PICOOS_BT_ENABLE
+    DEV_BLUETOOTH,  /* Bluetooth, on the same chip */
+#endif
+    DEV_PROJECT,    /* the first of DEV_MAX_PROJECT IDs that dev_register() gives out */
+    DEV_COUNT = DEV_PROJECT + 4     /* sentinel — always last */
 } dev_id_t;
+
+#define DEV_MAX_PROJECT  ((int)DEV_COUNT - (int)DEV_PROJECT)
 
 /* -------------------------------------------------------------------------
  * ioctl command codes
@@ -87,6 +96,33 @@ typedef struct { uint16_t width, height;                                    } di
 #define IOCTL_LED_OFF       0x0401u  /* arg: ignored — turns LED off          */
 #endif /* PICOOS_LED_ENABLE */
 
+#ifdef PICOOS_WIFI_ENABLE
+/* Network IOCTL commands (0x0600-0x060F) ----------------------------------
+ * Each is one function of wifi.h, and returns its error codes. */
+#define IOCTL_NET_GET_STATE   0x0600u  /* arg: uint32_t * — a wifi_state_t          */
+#define IOCTL_NET_GET_MAC     0x0601u  /* arg: uint8_t[6]                           */
+#define IOCTL_NET_GET_IP      0x0602u  /* arg: char[WIFI_IP_STR_LEN]                */
+#define IOCTL_NET_CONNECT     0x0603u  /* arg: wifi_connect_arg_t * — up to 30 s    */
+#define IOCTL_NET_DISCONNECT  0x0604u  /* arg: ignored                              */
+#define IOCTL_NET_SCAN        0x0605u  /* arg: ignored — start one, returns at once */
+#define IOCTL_NET_SCAN_DONE   0x0606u  /* arg: uint32_t * — 1 when it has finished  */
+#define IOCTL_NET_GET_RESULTS 0x0607u  /* arg: wifi_results_arg_t *                 */
+#endif /* PICOOS_WIFI_ENABLE */
+
+#ifdef PICOOS_BT_ENABLE
+/* Bluetooth IOCTL commands (0x0700-0x070F) --------------------------------
+ * Each is one function of bluetooth.h, and returns its error codes. */
+#define IOCTL_BT_GET_STATE    0x0700u  /* arg: uint32_t * — a bt_state_t            */
+#define IOCTL_BT_POWER        0x0701u  /* arg: uint32_t * — 1 = on, 0 = off         */
+#define IOCTL_BT_SCAN         0x0702u  /* arg: ignored — start one, returns at once */
+#define IOCTL_BT_SCAN_STOP    0x0703u  /* arg: ignored                              */
+#define IOCTL_BT_SCAN_DONE    0x0704u  /* arg: uint32_t * — 1 when it has finished  */
+#define IOCTL_BT_GET_RESULTS  0x0705u  /* arg: bt_results_arg_t *                   */
+#endif /* PICOOS_BT_ENABLE */
+
+/* Projects number the ioctls of their own devices from here up. */
+#define IOCTL_PROJECT_BASE    0x8000u
+
 /* -------------------------------------------------------------------------
  * Device descriptor
  * ------------------------------------------------------------------------- */
@@ -107,12 +143,22 @@ typedef struct {
 /* Set up the console lock, the display and the LED.  Called once by main(). */
 void      dev_init(void);
 
+/* dev_register — add a device of a project's own.
+ *   Copies *dev, whose id is ignored and whose name must stay valid.  An
+ *   operation left NULL makes the matching dev_*() call return -1; a device
+ *   without open cannot be opened.
+ *   Returns its ID, for the calls below and for vfs_mount_dev(), or -1 if dev or
+ *   its name is NULL or all DEV_MAX_PROJECT are taken.  May sleep; call it from
+ *   picoos_project_init(). */
+int       dev_register(const device_t *dev);
+
 /* The descriptor of a device, or NULL for a bad id. */
 device_t *dev_get(dev_id_t id);
 
 /* Call the driver of device id.  All but dev_close() return -1 for a bad id
- * and for what the device cannot do.  Otherwise dev_open() and dev_ioctl()
- * return 0, and dev_read() and dev_write() the number of bytes.
+ * and for what the device cannot do.  The network and bluetooth ioctls also
+ * return the other error codes of wifi.h and bluetooth.h, all negative.
+ * Otherwise dev_open() and dev_ioctl() return 0, and dev_read() and dev_write() the number of bytes.
  *
  *              read                         write
  *   console    what was typed, never waits  text
@@ -123,9 +169,11 @@ device_t *dev_get(dev_id_t id);
  *                                           write ended; dev_open() goes back
  *                                           to the top left
  *   led        -                            3 bytes: R, G, B
+ *   network    -                            -
+ *   bluetooth  -                            -
  *
- * Only the LED has to be opened before its ioctls.  Only the console has a
- * lock: threads that share another device must take turns themselves. */
+ * Only the LED has to be opened before its ioctls.  The console,
+ * network and bluetooth lock themselves: threads that share another device must take turns themselves. */
 int       dev_open(dev_id_t id);
 int       dev_read(dev_id_t id, uint8_t *buf, uint32_t len);
 int       dev_write(dev_id_t id, const uint8_t *buf, uint32_t len);

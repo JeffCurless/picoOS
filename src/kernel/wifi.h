@@ -165,6 +165,24 @@ const char  *wifi_get_ip_str(void);
 /* Copy out the board's MAC address.  0 or WIFI_ERR_ARG. */
 int          wifi_get_mac(uint8_t mac[6]);
 
+/* Arguments of /dev/network's ioctls (see dev.h). */
+typedef struct {
+    const char *ssid;
+    const char *password;       /* NULL or "": an open network */
+} wifi_connect_arg_t;
+
+typedef struct {
+    wifi_scan_result_t *buf;    /* room for max results        */
+    int                 max;
+    int                 count;  /* set to how many were copied */
+} wifi_results_arg_t;
+
+#define WIFI_IP_STR_LEN  16u    /* IOCTL_NET_GET_IP fills this many bytes */
+
+/* Kernel internal: /dev/network, called by dev.c. */
+int          wifi_dev_open(void);
+int          wifi_dev_ioctl(uint32_t cmd, void *arg);
+
 /* --- The board's own network (access point) -------------------------------
  *
  * Only in builds with PICOOS_WIFI_AP_ENABLE (CMake PICOOS_WIFI_AP): all WiFi

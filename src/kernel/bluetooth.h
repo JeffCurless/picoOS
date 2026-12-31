@@ -119,8 +119,8 @@ typedef struct {
 void          bt_init(void);
 bt_state_t    bt_get_state(void);
 /* Start a one-shot scan of about 6.4 s, plus up to 8 s if names of Classic
- * devices are still missing then.  Returns at once; poll bt_scan_is_done().  0, or -1 if the radio is off or a scan is running.  The
- * BLE half goes on after that, until bt_scan_stop(). */
+ * devices are still missing then.  Returns at once; poll bt_scan_is_done().  0, or -1 if the radio is off, a
+ * scan is running or a driver has the radio (bt_claim()).  The BLE half goes on after that, until bt_scan_stop(). */
 int           bt_scan(void);
 /* 1 once the last bt_scan() has finished, else 0. */
 int           bt_scan_is_done(void);
@@ -186,7 +186,8 @@ typedef struct {
 
 typedef void (*bt_scan_cb_t)(const bt_scan_list_t *list, void *ctx);
 
-/* 0, BT_ERR_BUSY, BT_ERR_NOTREADY or BT_ERR_NOMEM. */
+/* 0, BT_ERR_BUSY (also while a driver has the radio, see bt_claim()),
+ * BT_ERR_NOTREADY or BT_ERR_NOMEM. */
 int           bt_scan_start(bt_scan_cb_t cb, void *ctx);
 /* Stop scanning: ends continuous mode and wakes the subscriber, or cuts a
  * one-shot bt_scan() short (and turns off the BLE scan it leaves running).
@@ -197,8 +198,64 @@ void          bt_scan_stop(void);
 int           bt_scan_wait(const bt_scan_list_t **list);
 bool          bt_scan_running(void);
 
+/* --- Power -----------------------------------------------------------------
+ *
+ * bt_power(false) stops any scan, takes the radio back from whoever claimed
+ * it, closes every connection and turns Bluetooth off.  bt_power(true) turns
+ * it on again.  Both return at once: 0, BT_ERR_NOTREADY (Bluetooth never
+ * started) or, for true, BT_ERR_BUSY while it is still going down: usually
+ * 0.2 s, but up to 3 s if a device is being asked for its name.  The state is
+ * BT_STATE_OFF from bt_power(false) until the radio is up again.  Settings made before the radio was
+ * first powered on are kept.  WiFi, which shares the chip, is not affected.
+ * ------------------------------------------------------------------------- */
+int           bt_power(bool on);
+
+/* --- For a project's own Bluetooth driver ------------------------------------
+ *
+ * picoOS scans.  A project that connects to devices brings its own driver,
+ * which uses BTstack directly: see "Extending WiFi and Bluetooth" in
+ * docs/project-submodule.md.
+ *
+ * picoos_bt_setup — define it in your project to set up BTstack's protocols
+ * and profiles (l2cap_init(), sm_init(), ...) and add event handlers.  picoOS
+ * calls it once, during boot, after BTstack is initialised and before the
+ * radio is powered on.  The scheduler does not run yet: do not sleep or take
+ * a lock.  picoOS's own does nothing.
+ *
+ * bt_claim — keep the radio's inquiry and LE scan for yourself, while you look
+ * for a device.  bt_scan() and bt_scan_start() then refuse, and picoOS ignores
+ * scan results.  who is a string that stays valid; users see it.  0 (also if
+ * you have it already), BT_ERR_NOTREADY, BT_ERR_BUSY (a scan is running or
+ * another driver has it) or BT_ERR_ARG.
+ *
+ * bt_release — give it back.  Does nothing if `who` does not have it.
+ * bt_power(false) takes it back too.  A driver must then not start another
+ * inquiry or scan: check bt_claimed_by() before one, and start afresh when
+ * BTstack reports HCI_STATE_WORKING again.
+ *
+ * Call bt_claim() and bt_release() between wifi_lwip_begin() and
+ * wifi_lwip_end(), or from a BTstack callback.
+ *
+ * bt_claimed_by — who has it, or NULL.  Call it from anywhere.
+ * ------------------------------------------------------------------------- */
+void          picoos_bt_setup(void);
+int           bt_claim(const char *who);
+void          bt_release(const char *who);
+const char   *bt_claimed_by(void);
+
+/* Argument of IOCTL_BT_GET_RESULTS (/dev/bluetooth, see dev.h). */
+typedef struct {
+    bt_scan_result_t *buf;      /* room for max results        */
+    int               max;
+    int               count;    /* set to how many were copied */
+} bt_results_arg_t;
+
+/* Kernel internal: /dev/bluetooth, called by dev.c. */
+int           bt_dev_open(void);
+int           bt_dev_ioctl(uint32_t cmd, void *arg);
+
 /* Kernel internal: called by the wifi-poll thread every 10 ms to publish
- * windows, restart inquiry, and end a one-shot scan whose names do not come.  Apps do not call this. */
+ * windows, restart inquiry, finish bt_power(false), and end a one-shot scan whose names do not come.  Apps do not call this. */
 void          bt_scan_poll(void);
 
 /* --- Host / LSP stubs ---------------------------------------------------- */
@@ -214,6 +271,7 @@ typedef struct { uint8_t *data; uint8_t len; uint8_t pos; } ad_context_t;
 
 static inline bool btstack_cyw43_init(void *ctx)   { (void)ctx; return true; }
 static inline int  hci_power_control(int m)        { (void)m; return 0; }
+static inline int  hci_get_state(void)             { return 0; }
 #define INQUIRY_MODE_RSSI_AND_EIR 2
 static inline void hci_set_inquiry_mode(int m)     { (void)m; }
 static inline void hci_add_event_handler(btstack_packet_callback_registration_t *r) { (void)r; }
@@ -229,8 +287,11 @@ static inline int  gap_remote_name_request(const bd_addr_t a, uint8_t m, uint16_
     { (void)a; (void)m; (void)c; return 0; }
 
 /* HCI / GAP event codes used in bluetooth.c */
+#define HCI_POWER_OFF                            0
 #define HCI_POWER_ON                             1
+#define HCI_STATE_OFF                            0
 #define HCI_STATE_WORKING                        2
+#define HCI_STATE_HALTING                        3
 #define BTSTACK_EVENT_STATE                      0x60
 #define HCI_EVENT_INQUIRY_COMPLETE               0x01
 #define HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE   0x07

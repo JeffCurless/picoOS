@@ -121,7 +121,7 @@ The headers are resolved via the `picoOS/src` include path, which picoOS adds au
 | `drivers/display.h` | Colours, panel size and pins; drawing goes through `dev_ioctl()` (only when `PICOOS_DISPLAY_ENABLE=ON`) |
 | `drivers/led.h` | RGB LED pins; use `dev_ioctl()` to set it (only when `PICOOS_LED_ENABLE=ON`) |
 | `shell/shell.h` | `shell_print(fmt, ...)`, `shell_println(str)` |
-| `kernel/wifi.h`, `kernel/bluetooth.h` | WiFi, multicast UDP, scan results via `wifi_copy_scan_results()` / `bt_copy_scan_results()` (pico_w / pico2_w only) |
+| `kernel/wifi.h`, `kernel/bluetooth.h` | WiFi, multicast UDP, scan results via `wifi_copy_scan_results()` / `bt_copy_scan_results()` (pico_w / pico2_w only). For more, see [Extending WiFi and Bluetooth](#extending-wifi-and-bluetooth) |
 
 Apps should use only picoOS APIs — not the Pico SDK, lwIP or the CYW43 driver directly, and never `kernel/arch.h`.  See [picoOS_API.md](picoOS_API.md).
 
@@ -513,6 +513,104 @@ cd ..
 git add .gitmodules picoOS
 git commit -m "Return picoOS submodule to main (feature upstreamed)"
 ```
+
+---
+
+## Extending WiFi and Bluetooth
+
+picoOS does what every project needs: it starts the radio, scans, joins and leaves
+networks, runs the board's own network, and turns Bluetooth on and off.  What only your
+project needs, such as a Bluetooth game controller or a UDP protocol, goes in your
+project, in a driver that uses BTstack or lwIP directly.
+
+Keep that code in a layer of its own.  Your apps should call your driver, not BTstack or
+lwIP.  Two working examples:
+
+| Project | Driver | What it adds |
+|---------|--------|--------------|
+| XRP | `src/xrp/gamepad.c` | A Bluetooth game controller: Classic and LE, pairing, `/dev/gamepad` |
+| picoCluster | `cluster/net.c` | UDP to one board, with larger packets than `wifi_mcast_*` |
+
+### 1. Make room
+
+picoOS sizes BTstack for scanning only, with no connections at all, and lwIP for its own
+few sockets.  Put the settings your driver needs in a header of your own, and name it
+before `add_subdirectory(picoOS/src)`.  The paths must be absolute:
+
+```cmake
+set(PICOOS_BTSTACK_CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/src/my_btstack_config.h)
+set(PICOOS_LWIP_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/src/my_lwip_config.h)
+```
+
+```c
+/* my_btstack_config.h: one LE connection */
+#define HCI_ACL_PAYLOAD_SIZE        (255 + 4)
+#define MAX_NR_HCI_CONNECTIONS      1
+#define MAX_NR_GATT_CLIENTS         1
+```
+
+Yours is read first.  It can replace every setting that is inside an `#ifndef` in
+`picoOS/src/btstack_config.h` or `picoOS/src/lwipopts.h`, and add others.
+
+### 2. Set up before the radio starts (Bluetooth)
+
+BTstack's protocols must be set up before Bluetooth is powered on, which is long before
+`picoos_project_init()`.  Define `picoos_bt_setup()`, and picoOS calls it at the right time:
+
+```c
+#include "kernel/arch.h"
+#include "kernel/bluetooth.h"
+#include "btstack.h"
+
+void picoos_bt_setup(void)
+{
+    l2cap_init();
+    sm_init();
+    gatt_client_init();
+    my_events.callback = my_handler;
+    hci_add_event_handler(&my_events);
+}
+```
+
+No thread runs yet: do not sleep, take a lock or register a device here.  Shell commands
+and devices belong in `picoos_project_init()`.
+
+### 3. Take the lock
+
+Every call to BTstack, lwIP or the CYW43 driver from a thread goes between
+`wifi_lwip_begin()` and `wifi_lwip_end()` (`kernel/wifi.h`), never
+`cyw43_arch_lwip_begin/end()`.  Callbacks already run under that lock, in an interrupt on
+core 0: keep them short, and do not call `wifi_lwip_begin()`, sleep or print in them.
+
+### 4. Share the radio (Bluetooth)
+
+To look for a device, claim the radio first, so that `bt scan` and apps that scan do not
+get in the way:
+
+```c
+wifi_lwip_begin();
+int rc = bt_claim("my driver");         /* shown to users */
+if (rc == 0) { gap_start_scan(); }
+wifi_lwip_end();
+/* ... found it, or gave up, usually in a callback: */
+gap_stop_scan();
+bt_release("my driver");
+```
+
+You do not need the claim to stay connected, only to search.
+
+### 5. Survive `bt off`
+
+`bt_power(false)` can turn Bluetooth off at any time.  It takes back a claim and closes
+the connections.  In your event handler, treat `BTSTACK_EVENT_STATE` with `HCI_STATE_OFF`
+as "everything is gone", and `HCI_STATE_WORKING` as "start afresh".  What
+`picoos_bt_setup()` did is still in place.  If you start inquiries or scans from a
+callback, check `bt_claimed_by()` first.
+
+### 6. Offer it as a device (optional)
+
+`dev_register()` and `vfs_mount_dev()` give your driver a path such as `/dev/gamepad`: see
+"Devices of your own" in [picoOS_API.md](picoOS_API.md#devices-of-your-own).
 
 ---
 

@@ -66,8 +66,8 @@ void vfs_init(void);
  * vfs_open — open a file or device by path.
  *   Returns a non-negative fd on success, or -1 on failure.
  *   Device paths: /dev/console, /dev/timer, /dev/flash, /dev/gpio, and on
- *   builds with that hardware /dev/display and /dev/led.  The mode is ignored
- *   for them.
+ *   builds with that hardware /dev/display, /dev/led, /dev/network and
+ *   /dev/bluetooth, plus what a project mounts.  The mode is ignored for them.
  *   All other paths are forwarded to the filesystem layer: see fs_open().
  *   This and the calls below may sleep: thread context only.
  */
@@ -87,6 +87,13 @@ int vfs_read(int fd, uint8_t *buf, uint32_t n);
  *   reaches the flash in vfs_close().
  */
 int vfs_write(int fd, const uint8_t *buf, uint32_t n);
+
+/*
+ * vfs_ioctl — send a device a command: dev_ioctl() for a descriptor.
+ *   Returns what the driver returns, or -1 if fd is not open or is a file.
+ *   Other descriptors stay usable meanwhile, so the command may take long.
+ */
+int vfs_ioctl(int fd, uint32_t cmd, void *arg);
 
 /*
  * vfs_close — close an open file descriptor.
@@ -110,8 +117,8 @@ int vfs_reap_orphans(void);
 /*
  * vfs_mount_dev — register a device so it can be opened by path.
  *   e.g. vfs_mount_dev("/dev/console", DEV_CONSOLE)
- *   Returns 0, or -1 if path is NULL or all 8 mounts are taken.  Takes no
- *   lock: call it only during boot.
+ *   Returns 0, or -1 if path is NULL or all 12 mounts are taken.  May sleep;
+ *   a project calls it from picoos_project_init(), after dev_register().
  */
 int vfs_mount_dev(const char *path, dev_id_t id);
 
